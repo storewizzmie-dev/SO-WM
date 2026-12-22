@@ -6,6 +6,7 @@ import {
   ClipboardPaste,
   FileSpreadsheet,
   LayoutGrid,
+  Link2,
   Search,
   Table2,
   Trash2,
@@ -32,6 +33,8 @@ type DesktopViewMode = 'table' | 'cards';
 interface StokOpnameViewProps {
   soDate: string;
   onDateChange: (val: string) => void;
+  statusUrl: string;
+  onStatusUrlChange: (val: string) => void;
   template: SOTemplate | null;
   templateStatus: string;
   templateError: boolean;
@@ -338,6 +341,8 @@ const SOCard = memo<ItemRowProps>(
 export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
   soDate,
   onDateChange,
+  statusUrl,
+  onStatusUrlChange,
   template,
   templateStatus,
   templateError,
@@ -417,28 +422,44 @@ export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Page Title & Date Selector */}
-      <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div className="space-y-1 max-w-2xl">
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50 text-balance">
-            Stok Opname Harian
-          </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-            Unggah template, isi Gudang dan Station, tarik penjualan ESB, lalu
-            unduh Excel dengan rumus yang sama.
-          </p>
+      {/* Page Title, Date Selector & status.txt URL */}
+      <section className="space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div className="space-y-1 max-w-2xl">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50 text-balance">
+              Stok Opname Harian
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              Unggah template, isi Gudang dan Station, tarik penjualan ESB, lalu
+              unduh Excel dengan rumus yang sama.
+            </p>
+          </div>
+          <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 sm:w-52 shrink-0">
+            <span>Tanggal (untuk nama file)</span>
+            <div className="relative">
+              <Calendar className="w-4 h-4 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="date"
+                value={soDate}
+                onChange={(e) => {
+                  if (e.target.value) onDateChange(e.target.value);
+                }}
+                className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-sm focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/15 dark:focus:ring-teal-400/20"
+              />
+            </div>
+          </label>
         </div>
-        <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 sm:w-52 shrink-0">
-          <span>Tanggal (untuk nama file)</span>
+
+        <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400">
+          <span>Alamat status.txt (cek masa berlaku tombol SALIN)</span>
           <div className="relative">
-            <Calendar className="w-4 h-4 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" />
+            <Link2 className="w-4 h-4 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" />
             <input
-              type="date"
-              value={soDate}
-              onChange={(e) => {
-                if (e.target.value) onDateChange(e.target.value);
-              }}
-              className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-sm focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/15 dark:focus:ring-teal-400/20"
+              type="text"
+              value={statusUrl}
+              onChange={(e) => onStatusUrlChange(e.target.value)}
+              placeholder="https://akun.github.io/repo/status.txt"
+              className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono text-xs sm:text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/15 dark:focus:ring-teal-400/20"
             />
           </div>
         </label>

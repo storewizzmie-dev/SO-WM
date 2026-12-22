@@ -33,7 +33,6 @@ import {
   makeWasteFile,
   shrinkImage,
 } from './lib/wasteEngine';
-import { verifyThreeDoorAccess } from './lib/licenseGate';
 
 type ActiveModule = 'so' | 'waste';
 
@@ -55,6 +54,18 @@ export default function App() {
 
   // --- Stok Opname State ---
   const [soDate, setSoDate] = useState<string>(() => ymd(new Date()));
+  const [statusUrl, setStatusUrl] = useState<string>(() => {
+    try {
+      return (
+        window.localStorage.getItem('so_su') ||
+        (/^https?:/.test(window.location.protocol)
+          ? new URL('status.txt', window.location.href).href
+          : '')
+      );
+    } catch {
+      return '';
+    }
+  });
   const [template, setTemplate] = useState<SOTemplate | null>(null);
   const [templateStatus, setTemplateStatus] = useState('Belum ada file.');
   const [templateError, setTemplateError] = useState(false);
@@ -232,21 +243,33 @@ export default function App() {
     setSoMsg({ text: 'Semua isian dihapus.', isError: false });
   }, [template]);
 
+  const handleStatusUrlChange = useCallback((val: string) => {
+    setStatusUrl(val);
+    try {
+      window.localStorage.setItem('so_su', val.trim());
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   const handleDownloadSO = useCallback(async () => {
     if (!template || soExporting) return;
+    if (!/^https?:\/\/\S+$/.test(statusUrl.trim())) {
+      setSoMsg({
+        text: 'Isi alamat status.txt dulu (kolom di atas).',
+        isError: true,
+      });
+      return;
+    }
     setSoExporting(true);
-    setSoMsg({ text: 'Memverifikasi akses…', isError: false });
+    setSoMsg({ text: 'Menyiapkan file…', isError: false });
     try {
-      const gate = await verifyThreeDoorAccess();
-      if (!gate.ok) {
-        setSoMsg({
-          text: gate.reason || 'Akses ditolak.',
-          isError: true,
-        });
-        return;
-      }
-      setSoMsg({ text: 'Menyiapkan file…', isError: false });
-      const blob = await makeSOFile(template, soState, esbMatch.K);
+      const blob = await makeSOFile(
+        template,
+        soState,
+        esbMatch.K,
+        statusUrl.trim()
+      );
       const fn = 'SO_DAILY_' + soDate.split('-').reverse().join('-') + '.xlsm';
       downloadBlob(fn, blob);
       setSoMsg({ text: 'Tersimpan: ' + fn, isError: false });
@@ -258,7 +281,7 @@ export default function App() {
     } finally {
       setSoExporting(false);
     }
-  }, [template, soExporting, soState, esbMatch.K, soDate]);
+  }, [template, soExporting, statusUrl, soState, esbMatch.K, soDate]);
 
   // --- Waste Handlers ---
   const handleUpdateWasteQty = useCallback((idx: number, val: string) => {
@@ -305,17 +328,8 @@ export default function App() {
   const handleDownloadWaste = useCallback(async () => {
     if (!wasteTemplate || wasteExporting) return;
     setWasteExporting(true);
-    setWasteMsg({ text: 'Memverifikasi akses…', isError: false });
+    setWasteMsg({ text: 'Menyiapkan file…', isError: false });
     try {
-      const gate = await verifyThreeDoorAccess();
-      if (!gate.ok) {
-        setWasteMsg({
-          text: gate.reason || 'Akses ditolak.',
-          isError: true,
-        });
-        return;
-      }
-      setWasteMsg({ text: 'Menyiapkan file…', isError: false });
       const blob = await makeWasteFile(wasteTemplate, wasteState);
       const fn = buildWasteFilename(
         wasteTemplate.name,
@@ -549,6 +563,8 @@ export default function App() {
             <StokOpnameView
               soDate={soDate}
               onDateChange={setSoDate}
+              statusUrl={statusUrl}
+              onStatusUrlChange={handleStatusUrlChange}
               template={template}
               templateStatus={templateStatus}
               templateError={templateError}

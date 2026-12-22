@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
-import { DRAW, VBA64 } from '../data/embeddedAssets';
+import { BIN64, DRAW, SRC_TPL } from '../data/embeddedAssets';
 
 export const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 export const RNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -737,10 +737,165 @@ export function putCell(
   }
 }
 
+export function ovbaDec(b: Uint8Array): Uint8Array {
+  const o: number[] = [];
+  let p = 1;
+  while (p < b.length) {
+    const h = b[p] | (b[p + 1] << 8);
+    const end = Math.min(p + (h & 0xfff) + 3, b.length);
+    const cs = o.length;
+    p += 2;
+    if (!(h & 0x8000)) {
+      for (let i = 0; i < 4096 && p < b.length; i++) o.push(b[p++]);
+      continue;
+    }
+    while (p < end) {
+      const f = b[p++];
+      for (let k = 0; k < 8 && p < end; k++) {
+        if (!((f >> k) & 1)) {
+          o.push(b[p++]);
+        } else {
+          const t = b[p] | (b[p + 1] << 8);
+          p += 2;
+          const bc = Math.max(Math.ceil(Math.log2(o.length - cs)), 4);
+          const lm = 0xffff >> bc;
+          const of = ((t & ~lm & 0xffff) >> (16 - bc)) + 1;
+          const ln = (t & lm) + 3;
+          for (let i = 0; i < ln; i++) o.push(o[o.length - of]);
+        }
+      }
+    }
+  }
+  return Uint8Array.from(o);
+}
+
+export function ovbaEnc(d: Uint8Array): Uint8Array {
+  const o: number[] = [1];
+  for (let s = 0; s < d.length; s += 4096) {
+    const ch = d.subarray(s, s + 4096);
+    const c: number[] = [];
+    let pos = 0;
+    while (pos < ch.length) {
+      const fi = c.length;
+      c.push(0);
+      let fl = 0;
+      for (let k = 0; k < 8 && pos < ch.length; k++) {
+        let bl = 0;
+        let bo = 0;
+        if (pos > 0) {
+          const bc = Math.max(Math.ceil(Math.log2(pos)), 4);
+          const ml = (0xffff >> bc) + 3;
+          for (let q = 1; q <= pos; q++) {
+            let l = 0;
+            while (
+              l < ml &&
+              pos + l < ch.length &&
+              ch[pos + l - q] === ch[pos + l]
+            ) {
+              l++;
+            }
+            if (l > bl) {
+              bl = l;
+              bo = q;
+            }
+          }
+          if (bl >= 3) {
+            const t = ((bo - 1) << (16 - bc)) | (bl - 3);
+            c.push(t & 255, t >> 8);
+            fl |= 1 << k;
+            pos += bl;
+            continue;
+          }
+        }
+        c.push(ch[pos++]);
+      }
+      c[fi] = fl;
+    }
+    if (c.length > 4095) {
+      const h = 4095 | (3 << 12);
+      o.push(h & 255, h >> 8);
+      const r = new Uint8Array(4096);
+      r.set(ch);
+      for (const x of r) o.push(x);
+    } else {
+      const h = ((c.length - 1) & 0xfff) | (3 << 12) | 0x8000;
+      o.push(h & 255, h >> 8);
+      for (const x of c) o.push(x);
+    }
+  }
+  return Uint8Array.from(o);
+}
+
+interface CFBEntryLike {
+  content: Uint8Array | number[];
+  size: number;
+}
+
+interface CFBLike {
+  read: (data: Uint8Array, opts: { type: 'buffer' }) => unknown;
+  find: (cfb: unknown, path: string) => CFBEntryLike | null;
+  write: (cfb: unknown, opts: { type: 'buffer' }) => ArrayLike<number>;
+}
+
+const vbaCache: Record<string, Uint8Array> = {};
+
+export function buildVba(url: string): Uint8Array {
+  if (vbaCache[url]) return vbaCache[url];
+  const C = XLSX.CFB as unknown as CFBLike;
+  const of = C.find;
+  C.find = (c, p) =>
+    p === '/\u0001Sh33tJ5' ? ({} as CFBEntryLike) : of(c, p);
+  try {
+    const cfb = C.read(
+      Uint8Array.from(atob(BIN64), (c) => c.charCodeAt(0)),
+      { type: 'buffer' }
+    );
+    const fnd = (p: string) => of(cfb, p)!;
+    const src = SRC_TPL.replace('{{URL}}', url.replace(/"/g, ''));
+    const dirE = fnd('/VBA/dir');
+    const dir = ovbaDec(new Uint8Array(dirE.content));
+    const dv = new DataView(dir.buffer, dir.byteOffset);
+    const offs: Record<string, number> = {};
+    let i = 0;
+    let cur = '';
+    while (i < dir.length) {
+      const id = dv.getUint16(i, true);
+      let sz = dv.getUint32(i + 2, true);
+      if (id === 9) sz = 6;
+      if (id === 0x19)
+        cur = String.fromCharCode(...dir.subarray(i + 6, i + 6 + sz));
+      if (id === 0x31) {
+        offs[cur] = dv.getUint32(i + 6, true);
+        dv.setUint32(i + 6, 0, true);
+      }
+      i += 6 + sz;
+    }
+    for (const m in offs) {
+      const e = fnd('/VBA/' + m);
+      const nc =
+        m === 'Module1'
+          ? ovbaEnc(Uint8Array.from(src, (ch) => ch.charCodeAt(0) & 255))
+          : new Uint8Array(e.content).slice(offs[m]);
+      e.content = nc;
+      e.size = nc.length;
+    }
+    const vp = fnd('/VBA/_VBA_PROJECT');
+    vp.content = Uint8Array.from([0xcc, 0x61, 0xff, 0xff, 0, 0, 0]);
+    vp.size = 7;
+    const dc = ovbaEnc(dir);
+    dirE.content = dc;
+    dirE.size = dc.length;
+    return (vbaCache[url] = new Uint8Array(C.write(cfb, { type: 'buffer' })));
+  } finally {
+    C.find = of;
+  }
+}
+
 export async function makeSOFile(
   template: SOTemplate,
   state: SOStateMap,
-  esbK: Record<string, number>
+  esbK: Record<string, number>,
+  statusUrl: string
 ): Promise<Blob> {
   const zip = await JSZip.loadAsync(template.buf);
   const origFile = zip.file.bind(zip);
@@ -873,10 +1028,7 @@ export async function makeSOFile(
   });
 
   zip.remove('xl/calcChain.xml');
-  zf(
-    'xl/vbaProject.bin',
-    Uint8Array.from(atob(VBA64), (ch) => ch.charCodeAt(0))
-  );
+  zf('xl/vbaProject.bin', buildVba(statusUrl));
 
   await rd('[Content_Types].xml', (s) => {
     s = s.replace(/<Override[^>]*calcChain[^>]*\/>/g, '');
