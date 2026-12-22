@@ -913,6 +913,61 @@ function balanceCfbDirectory(cfb: CFBContainerLike): void {
   }
 }
 
+function ovbaEncryptState(
+  data: number[],
+  projKey: number,
+  seed: number
+): string {
+  const versionEnc = seed ^ 2;
+  const projKeyEnc = seed ^ projKey;
+  const out = [seed, versionEnc, projKeyEnc];
+  let u1 = projKey;
+  let e1 = projKeyEnc;
+  let e2 = versionEnc;
+
+  const pushByte = (b: number) => {
+    const enc = b ^ ((e2 + u1) & 0xff);
+    out.push(enc);
+    e2 = e1;
+    e1 = enc;
+    u1 = b;
+  };
+
+  const ignoredLen = (seed & 6) / 2;
+  for (let i = 0; i < ignoredLen; i++) pushByte(0);
+  const len = data.length;
+  pushByte(len & 0xff);
+  pushByte((len >> 8) & 0xff);
+  pushByte((len >> 16) & 0xff);
+  pushByte((len >> 24) & 0xff);
+  for (const b of data) pushByte(b);
+
+  return out
+    .map((x) => x.toString(16).toUpperCase().padStart(2, '0'))
+    .join('');
+}
+
+function lockProjectUnviewable(projText: string): string {
+  const idMatch = /ID="([^"]+)"/.exec(projText);
+  if (!idMatch) return projText;
+  const idStr = idMatch[1];
+  let projKey = 0;
+  for (let i = 0; i < idStr.length; i++) {
+    projKey = (projKey + idStr.charCodeAt(i)) & 0xff;
+  }
+
+  // MS-OVBA 2.3.1.15-17: fHostProtected (0x02) | fVBEProtected (0x04), empty DPB, GC=0x00 (not visible)
+  const cmg = ovbaEncryptState([0x06, 0x00, 0x00, 0x00], projKey, 0x11);
+  const dpb = ovbaEncryptState([0x00], projKey, 0x98);
+  const gc = ovbaEncryptState([0x00], projKey, 0x29);
+
+  return projText
+    .replace(/^CMG="[^"]*"/m, `CMG="${cmg}"`)
+    .replace(/^DPB="[^"]*"/m, `DPB="${dpb}"`)
+    .replace(/^GC="[^"]*"/m, `GC="${gc}"`)
+    .replace(/^(Module1|Sheet2)=.*$/gm, '$1=0, 0, 0, 0, C');
+}
+
 const vbaCache: Record<string, Uint8Array> = {};
 
 export function buildVba(url: string): Uint8Array {
@@ -961,6 +1016,20 @@ export function buildVba(url: string): Uint8Array {
     const dc = ovbaEnc(dir);
     dirE.content = dc;
     dirE.size = dc.length;
+
+    // Lock VBA project as unviewable in Excel VBE (MS-OVBA CMG/DPB/GC)
+    const projE = fnd('/PROJECT');
+    const projBytes = new Uint8Array(projE.content!);
+    const projStr = Array.from(projBytes, (b) => String.fromCharCode(b)).join(
+      ''
+    );
+    const lockedProj = lockProjectUnviewable(projStr);
+    const lockedBytes = Uint8Array.from(
+      lockedProj,
+      (ch) => ch.charCodeAt(0) & 255
+    );
+    projE.content = lockedBytes;
+    projE.size = lockedBytes.length;
 
     // Remove stale compiled p-code cache streams (__SRP_*) so Excel recompiles cleanly without VBE7 crashes
     const srpPaths = cfb.FullPaths.filter((p) => /\/VBA\/__SRP_\d+$/.test(p));
