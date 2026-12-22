@@ -6,6 +6,7 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    base: './',
     plugins: [
       react(),
       tailwindcss(),
@@ -29,6 +30,9 @@ export default defineConfig(() => {
           const distStatus = path.resolve(distDir, 'status.txt');
           if (fs.existsSync(distDir) && fs.existsSync(srcStatus)) {
             fs.copyFileSync(srcStatus, distStatus);
+          }
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(path.resolve(distDir, '.nojekyll'), '');
           }
         },
       },
