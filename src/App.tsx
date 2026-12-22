@@ -33,6 +33,7 @@ import {
   makeWasteFile,
   shrinkImage,
 } from './lib/wasteEngine';
+import { verifyThreeDoorAccess } from './lib/licenseGate';
 
 type ActiveModule = 'so' | 'waste';
 
@@ -234,8 +235,17 @@ export default function App() {
   const handleDownloadSO = useCallback(async () => {
     if (!template || soExporting) return;
     setSoExporting(true);
-    setSoMsg({ text: 'Menyiapkan file…', isError: false });
+    setSoMsg({ text: 'Memverifikasi akses…', isError: false });
     try {
+      const gate = await verifyThreeDoorAccess();
+      if (!gate.ok) {
+        setSoMsg({
+          text: gate.reason || 'Akses ditolak.',
+          isError: true,
+        });
+        return;
+      }
+      setSoMsg({ text: 'Menyiapkan file…', isError: false });
       const blob = await makeSOFile(template, soState, esbMatch.K);
       const fn = 'SO_DAILY_' + soDate.split('-').reverse().join('-') + '.xlsm';
       downloadBlob(fn, blob);
@@ -295,8 +305,17 @@ export default function App() {
   const handleDownloadWaste = useCallback(async () => {
     if (!wasteTemplate || wasteExporting) return;
     setWasteExporting(true);
-    setWasteMsg({ text: 'Menyiapkan file…', isError: false });
+    setWasteMsg({ text: 'Memverifikasi akses…', isError: false });
     try {
+      const gate = await verifyThreeDoorAccess();
+      if (!gate.ok) {
+        setWasteMsg({
+          text: gate.reason || 'Akses ditolak.',
+          isError: true,
+        });
+        return;
+      }
+      setWasteMsg({ text: 'Menyiapkan file…', isError: false });
       const blob = await makeWasteFile(wasteTemplate, wasteState);
       const fn = buildWasteFilename(
         wasteTemplate.name,
