@@ -1,0 +1,974 @@
+import JSZip from 'jszip';
+import * as XLSX from 'xlsx';
+import { DRAW, VBA64 } from '../data/embeddedAssets';
+
+export const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+export const RNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
+const KEYF = new Set([
+  'WIP - BOLA KEJU',
+  'WIP - CEKER',
+  'WIP - LUMPIA AYAM',
+  'WIP - LUMPIA UDANG',
+  'WIP - PAO AYAM',
+  'WIP - SIOMAY',
+  'WIP - UDANG KEJU',
+  'WIP - UDANG RAMBUTAN',
+]);
+
+export interface SheetRef {
+  name: string;
+  path: string;
+}
+
+export interface SOItem {
+  row: number;
+  name: string;
+  code: string;
+  unit: string;
+  tj: number | null;
+  ti: number | null;
+  g: string;
+  gf: string;
+  h: string;
+  hf: string;
+  l: string;
+}
+
+export interface SOTemplate {
+  buf: ArrayBuffer;
+  main: string;
+  sheets: SheetRef[];
+  items: SOItem[];
+  name: string;
+}
+
+export interface ESBData {
+  pack: Map<string, number>;
+  lain: Map<string, number>;
+  names: Set<string>;
+  name: string;
+}
+
+export interface ItemInputs {
+  g?: string;
+  h?: string;
+  l?: string;
+  k?: string;
+  j?: string;
+}
+
+export type SOStateMap = Record<string, ItemInputs>;
+
+export interface ESBMatchResult {
+  K: Record<string, number>;
+  fuzzy: [string, string][];
+  missing: string[];
+}
+
+export interface StationImportResult {
+  filled: number;
+  skipped: number;
+  fuzzy: [string, string][];
+  notFound: string[];
+  updates: Record<string, string>;
+}
+
+export interface CalculatedItem {
+  g: number | null;
+  h: number | null;
+  l: number | null;
+  q: number;
+  has: boolean;
+  j: { v: number | null; src: string };
+  k: number | undefined;
+  m: number;
+  n: number;
+  s: ItemInputs;
+}
+
+export const norm = (s: unknown): string =>
+  String(s == null ? '' : s)
+    .toUpperCase()
+    .replace(/[\u00a0\t\r\n]/g, ' ')
+    .replace(/\u200b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+export const nu = (s: unknown): string =>
+  String(s == null ? '' : s)
+    .toUpperCase()
+    .replace(/[\s\u00a0\u200b.]/g, '');
+
+export const r2 = (x: number): number =>
+  Math.round((+(x * 1e6).toFixed(0) / 1e6 + Number.EPSILON) * 100) / 100;
+
+export const fmt = (x: number | null | undefined): string =>
+  x == null || Number.isNaN(x) ? '–' : String(Math.round(x * 1000) / 1000);
+
+export const escXml = (s: unknown): string =>
+  String(s).replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c)
+  );
+
+export const itemKey = (it: Pick<SOItem, 'name' | 'unit'>): string =>
+  norm(it.name) + '|' + nu(it.unit);
+
+export const ymd = (d: Date): string =>
+  d.getFullYear() +
+  '-' +
+  String(d.getMonth() + 1).padStart(2, '0') +
+  '-' +
+  String(d.getDate()).padStart(2, '0');
+
+export const isExpr = (s: unknown): boolean =>
+  /[0-9)]\s*[-+*/×]/.test(String(s).trim());
+
+/**
+ * Safe recursive-descent arithmetic evaluator supporting +, -, *, /, unary +/-, parentheses, and decimals.
+ * Matches original ev() behavior: empty -> null, invalid/Infinity -> NaN.
+ */
+export function ev(raw: unknown): number | null {
+  const s = String(raw == null ? '' : raw)
+    .trim()
+    .replace(/^=/, '')
+    .replace(/×/g, '*')
+    .replace(/,/g, '.');
+  if (!s) return null;
+  if (!/^[0-9+\-*/().\s]+$/.test(s)) return Number.NaN;
+
+  const expr = s.replace(/\s+/g, '');
+  let pos = 0;
+
+  function parseExpression(): number {
+    let left = parseTerm();
+    while (pos < expr.length && (expr[pos] === '+' || expr[pos] === '-')) {
+      const op = expr[pos++];
+      const right = parseTerm();
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  }
+
+  function parseTerm(): number {
+    let left = parseFactor();
+    while (pos < expr.length && (expr[pos] === '*' || expr[pos] === '/')) {
+      const op = expr[pos++];
+      const right = parseFactor();
+      left = op === '*' ? left * right : left / right;
+    }
+    return left;
+  }
+
+  function parseFactor(): number {
+    if (pos < expr.length && (expr[pos] === '+' || expr[pos] === '-')) {
+      const op = expr[pos++];
+      const val = parseFactor();
+      return op === '-' ? -val : val;
+    }
+    if (expr[pos] === '(') {
+      pos++;
+      const val = parseExpression();
+      if (expr[pos] !== ')') return Number.NaN;
+      pos++;
+      return val;
+    }
+    const start = pos;
+    let hasDot = false;
+    while (pos < expr.length && ((expr[pos] >= '0' && expr[pos] <= '9') || expr[pos] === '.')) {
+      if (expr[pos] === '.') {
+        if (hasDot) return Number.NaN;
+        hasDot = true;
+      }
+      pos++;
+    }
+    if (start === pos) return Number.NaN;
+    const token = expr.slice(start, pos);
+    if (token === '.') return Number.NaN;
+    return parseFloat(token);
+  }
+
+  try {
+    const result = parseExpression();
+    if (pos !== expr.length || !Number.isFinite(result)) return Number.NaN;
+    return result;
+  } catch {
+    return Number.NaN;
+  }
+}
+
+export function qty(v: unknown): number | null {
+  if (typeof v === 'number') return v;
+  if (typeof v !== 'string') return null;
+  let s = v.replace(/[\s\u00a0\u200b]/g, '');
+  if (!s) return null;
+  if (s.includes('.') && s.includes(',')) {
+    s =
+      s.lastIndexOf(',') > s.lastIndexOf('.')
+        ? s.replace(/\./g, '').replace(',', '.')
+        : s.replace(/,/g, '');
+  } else if (s.includes(',')) {
+    s = s.replace(/,/g, '.');
+  }
+  return /^-?(\d+\.?\d*|\.\d+)$/.test(s) ? parseFloat(s) : null;
+}
+
+function bg(s: string): [Map<string, number>, number] {
+  const clean = s.replace(/[^A-Z0-9]/g, '');
+  const m = new Map<string, number>();
+  for (let i = 0; i < clean.length - 1; i++) {
+    const b = clean.slice(i, i + 2);
+    m.set(b, (m.get(b) || 0) + 1);
+  }
+  return [m, Math.max(clean.length - 1, 0)];
+}
+
+export function dice(a: string, b: string): number {
+  const [x, n] = bg(a);
+  const [y, m] = bg(b);
+  if (!n || !m) return 0;
+  let c = 0;
+  x.forEach((v, k) => {
+    const yv = y.get(k);
+    if (yv != null) c += Math.min(v, yv);
+  });
+  return (2 * c) / (n + m);
+}
+
+export const pd = (s: string): Document =>
+  new DOMParser().parseFromString(s, 'application/xml');
+
+export const colOf = (r: string): string => r.replace(/\d+/g, '');
+
+export function cellMap(row: Element): Record<string, Element> {
+  const m: Record<string, Element> = {};
+  for (const c of Array.from(row.children)) {
+    const ref = c.getAttribute('r') || '';
+    m[colOf(ref)] = c;
+  }
+  return m;
+}
+
+export function sstOf(doc: Document): string[] {
+  return Array.from(doc.getElementsByTagNameNS(NS, 'si')).map(
+    (x) => x.textContent || ''
+  );
+}
+
+export function ct(c: Element | undefined, sst: string[]): string {
+  if (!c) return '';
+  const t = c.getAttribute('t');
+  const v = c.getElementsByTagNameNS(NS, 'v')[0];
+  if (t === 's') return (v && sst[+ (v.textContent || '0')]) || '';
+  if (t === 'inlineStr') return c.textContent || '';
+  return v ? v.textContent || '' : '';
+}
+
+export async function getSheets(zip: JSZip): Promise<SheetRef[]> {
+  const wbFile = zip.file('xl/workbook.xml');
+  const rlFile = zip.file('xl/_rels/workbook.xml.rels');
+  if (!wbFile || !rlFile) throw new Error('Struktur file Excel tidak valid.');
+
+  const wb = pd(await wbFile.async('string'));
+  const rl = pd(await rlFile.async('string'));
+  const tg: Record<string, string> = {};
+  Array.from(rl.getElementsByTagName('Relationship')).forEach((r) => {
+    const t = r.getAttribute('Target') || '';
+    const id = r.getAttribute('Id') || '';
+    tg[id] = t[0] === '/' ? t.slice(1) : 'xl/' + t;
+  });
+  return Array.from(wb.getElementsByTagName('sheet')).map((s) => ({
+    name: s.getAttribute('name') || '',
+    path: tg[s.getAttributeNS(RNS, 'id') || ''] || '',
+  }));
+}
+
+export async function parseSOTemplate(file: File): Promise<{
+  template: SOTemplate;
+  initialState: SOStateMap;
+}> {
+  const buf = await file.arrayBuffer();
+  const zip = await JSZip.loadAsync(buf);
+  const sh = await getSheets(zip);
+  const main = sh.find((s) => /HITUNG/i.test(s.name)) || sh[sh.length - 1];
+  if (!main) throw new Error('Sheet tidak ditemukan di file template.');
+
+  const sf = zip.file('xl/sharedStrings.xml');
+  const sst = sf ? sstOf(pd(await sf.async('string'))) : [];
+  const mainFile = zip.file(main.path);
+  if (!mainFile) throw new Error('File worksheet utama tidak ditemukan.');
+
+  const doc = pd(await mainFile.async('string'));
+  const rows = Array.from(doc.getElementsByTagNameNS(NS, 'row'));
+
+  let h = -1;
+  rows.forEach((r, i) => {
+    if (h < 0) {
+      const c = cellMap(r).B;
+      if (c && norm(ct(c, sst)) === 'PRODUCT NAME') h = i;
+    }
+  });
+  if (h < 0) {
+    throw new Error(
+      `Judul kolom “Product Name” tidak ditemukan di sheet “${main.name}”.`
+    );
+  }
+
+  const items: SOItem[] = [];
+  for (let i = h + 1; i < rows.length; i++) {
+    const m = cellMap(rows[i]);
+    const nm = ct(m.B, sst);
+    if (!norm(nm)) continue;
+
+    const n = (col: string): number | null => {
+      const v = ct(m[col], sst);
+      return v === '' ? null : parseFloat(v);
+    };
+
+    const gv = (col: string): [string, string] => {
+      const e = m[col];
+      if (!e) return ['', ''];
+      const f = e.getElementsByTagNameNS(NS, 'f')[0];
+      const fx = f && f.textContent?.trim() ? f.textContent.trim() : '';
+      let v = ct(e, sst);
+      if (v === '' && fx) {
+        const r = ev(fx);
+        v = r == null || Number.isNaN(r) ? '' : String(Math.round(r * 1e6) / 1e6);
+      }
+      return [v, fx];
+    };
+
+    const [g, gf] = gv('G');
+    const [hVal, hf] = gv('H');
+    const [l] = gv('L');
+
+    items.push({
+      row: +(rows[i].getAttribute('r') || '0'),
+      name: nm.trim(),
+      code: ct(m.C, sst),
+      unit: ct(m.F, sst),
+      tj: n('J'),
+      ti: n('I'),
+      g,
+      gf,
+      h: hVal,
+      hf,
+      l,
+    });
+  }
+
+  const template: SOTemplate = {
+    buf,
+    main: main.path,
+    sheets: sh,
+    items,
+    name: file.name,
+  };
+
+  const initialState: SOStateMap = {};
+  items.forEach((it) => {
+    initialState[itemKey(it)] = { g: it.g, h: it.h, l: it.l };
+  });
+
+  return { template, initialState };
+}
+
+export async function parseESBFile(file: File): Promise<ESBData> {
+  const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+  const ws = wb.Sheets['Report'] || wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json<(string | number | null)[]>(ws, {
+    header: 1,
+    raw: true,
+    defval: null,
+  });
+
+  const pack = new Map<string, number>();
+  const lain = new Map<string, number>();
+  let cn = '';
+  let cu = '';
+
+  for (const r of rows) {
+    const n = norm(r[1]);
+    const u = nu(r[4]);
+    if (n) cn = n;
+    if (u) cu = u;
+    if (!cn) continue;
+    const q = qty(r[5]);
+    if (q == null) continue;
+    const d = cu.includes('PACK') ? pack : lain;
+    d.set(cn, (d.get(cn) || 0) + q);
+  }
+
+  return {
+    pack,
+    lain,
+    names: new Set([...pack.keys(), ...lain.keys()]),
+    name: file.name,
+  };
+}
+
+export function matchESB(
+  template: SOTemplate | null,
+  esb: ESBData | null
+): ESBMatchResult {
+  const K: Record<string, number> = {};
+  const fuzzy: [string, string][] = [];
+  const missing: string[] = [];
+
+  if (!template || !esb) return { K, fuzzy, missing };
+
+  const names = Array.from(esb.names);
+  const cache = new Map<string, string | null>();
+  const by: Record<string, SOItem[]> = {};
+
+  template.items.forEach((it) => {
+    const nn = norm(it.name);
+    (by[nn] = by[nn] || []).push(it);
+  });
+
+  const resolveName = (n: string): string | null => {
+    if (esb.names.has(n)) return n;
+    if (cache.has(n)) return cache.get(n) ?? null;
+    let best: string | null = null;
+    let bestScore = 0;
+    for (const x of names) {
+      const s = dice(n, x);
+      if (s > bestScore) {
+        bestScore = s;
+        best = x;
+      }
+    }
+    const r = bestScore >= 0.85 ? best : null;
+    cache.set(n, r);
+    if (r) fuzzy.push([n, r]);
+    return r;
+  };
+
+  for (const it of template.items) {
+    const n = norm(it.name);
+    const u = nu(it.unit);
+    const k = itemKey(it);
+    if (n.includes('TONG TJI') || n.includes('FRESH MILK')) continue;
+
+    const m = resolveName(n);
+    const tp = m ? esb.pack.get(m) || 0 : 0;
+    const tl = m ? esb.lain.get(m) || 0 : 0;
+    const ada = !!m;
+
+    if (KEYF.has(n)) {
+      const por = /PORSI|PCS/;
+      const hp = by[n].some((x) => por.test(nu(x.unit)));
+      if (hp) {
+        if (por.test(u)) {
+          if (ada) K[k] = r2(tp * 10 + tl);
+          else missing.push(it.name);
+        }
+      } else if (u.includes('PACK')) {
+        if (ada) K[k] = r2(tp);
+        else missing.push(it.name);
+      }
+    } else {
+      if (ada) K[k] = r2(tp + tl);
+      else missing.push(it.name);
+    }
+  }
+
+  return { K, fuzzy, missing };
+}
+
+export function stVal(raw: unknown, unit: string): number | null {
+  const dec = /^(KG|L)$/.test(nu(unit));
+  const R = (x: number) => Math.trunc(+(x * 100).toFixed(6)) / 100;
+
+  if (typeof raw === 'number') return dec ? R(raw) : raw;
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s || /^[-–—\s]+$/.test(s)) return null;
+
+  const one = (t: string): number | null => {
+    const m = String(t).match(/\d[\d.,]*/);
+    if (!m) return null;
+    let x = m[0].replace(/[.,]+$/, '');
+    if (dec) {
+      x =
+        x.includes('.') && x.includes(',')
+          ? x.replace(/\./g, '').replace(',', '.')
+          : x.replace(',', '.');
+      const v = parseFloat(x);
+      return Number.isNaN(v) ? null : R(v);
+    }
+    x = /^\d{1,3}([.,]\d{3})+$/.test(x)
+      ? x.replace(/[.,]/g, '')
+      : x.replace(',', '.');
+    const v = parseFloat(x);
+    return Number.isNaN(v) ? null : v;
+  };
+
+  if (s.includes('=')) return one(s.split('=').pop() || '');
+  if (s.includes('+')) {
+    const p = s.split('+');
+    if (/[a-zA-Z]/.test(s)) return one(p[0]);
+    let t = 0;
+    let ok = false;
+    p.forEach((x) => {
+      const v = one(x);
+      if (v != null) {
+        t += v;
+        ok = true;
+      }
+    });
+    return ok ? (dec ? R(t) : t) : null;
+  }
+  return one(s);
+}
+
+export async function parseStationFile(
+  file: File,
+  template: SOTemplate
+): Promise<StationImportResult> {
+  const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json<(string | number | null)[]>(ws, {
+    header: 1,
+    raw: true,
+    defval: null,
+  });
+
+  let hi = -1;
+  let ci = 0;
+  let si = 1;
+  rows.forEach((r, i) => {
+    if (hi < 0) {
+      const a = r.findIndex((c) => norm(c) === 'NAMA BARANG');
+      const b = r.findIndex((c) => norm(c) === 'STATION');
+      if (a >= 0 && b >= 0) {
+        hi = i;
+        ci = a;
+        si = b;
+      }
+    }
+  });
+
+  const names = Array.from(new Set(template.items.map((it) => norm(it.name))));
+  let filled = 0;
+  let skipped = 0;
+  const fuzzy: [string, string][] = [];
+  const notFound: string[] = [];
+  const updates: Record<string, string> = {};
+
+  for (let i = hi + 1; i < rows.length; i++) {
+    const r = rows[i];
+    const n = norm(r[ci]);
+    if (!n) continue;
+
+    let m: string | null = names.includes(n) ? n : null;
+    if (!m) {
+      let best: string | null = null;
+      let bestScore = 0;
+      for (const x of names) {
+        const s = dice(n, x);
+        if (s > bestScore) {
+          bestScore = s;
+          best = x;
+        }
+      }
+      if (bestScore >= 0.85 && best) {
+        m = best;
+        fuzzy.push([String(r[ci] ?? ''), best]);
+      }
+    }
+    if (!m) {
+      notFound.push(String(r[ci] ?? ''));
+      continue;
+    }
+
+    let any = false;
+    for (const it of template.items.filter((x) => norm(x.name) === m)) {
+      const v = stVal(r[si], it.unit);
+      if (v == null) continue;
+      updates[itemKey(it)] = String(v);
+      any = true;
+    }
+    if (any) filled++;
+    else skipped++;
+  }
+
+  return { filled, skipped, fuzzy, notFound, updates };
+}
+
+export function parseStationText(
+  text: string,
+  template: SOTemplate
+): StationImportResult {
+  const names = Array.from(new Set(template.items.map((it) => norm(it.name))));
+  const re =
+    /^(.*?)\s+((?:[-–—]|\d[\d.,]*(?:\s*[+=]\s*\d[\d.,]*)*(?:\s*[A-Za-z]+)?))\s*$/;
+
+  let filled = 0;
+  let skipped = 0;
+  const fuzzy: [string, string][] = [];
+  const notFound: string[] = [];
+  const updates: Record<string, string> = {};
+
+  for (const ln of text.split(/\r?\n/)) {
+    const t = ln.trim();
+    if (!t) continue;
+    const m = re.exec(t);
+    if (!m) {
+      notFound.push(t);
+      continue;
+    }
+    const n = norm(m[1]);
+    let g: string | null = names.includes(n) ? n : null;
+    if (!g) {
+      let best: string | null = null;
+      let bestScore = 0;
+      for (const x of names) {
+        const s = dice(n, x);
+        if (s > bestScore) {
+          bestScore = s;
+          best = x;
+        }
+      }
+      if (bestScore >= 0.85 && best) {
+        g = best;
+        fuzzy.push([m[1], best]);
+      }
+    }
+    if (!g) {
+      notFound.push(t);
+      continue;
+    }
+
+    let any = false;
+    for (const it of template.items.filter((x) => norm(x.name) === g)) {
+      const v = stVal(m[2], it.unit);
+      if (v == null) continue;
+      updates[itemKey(it)] = String(v);
+      any = true;
+    }
+    if (any) filled++;
+    else skipped++;
+  }
+
+  return { filled, skipped, fuzzy, notFound, updates };
+}
+
+export function calcItem(
+  it: SOItem,
+  state: SOStateMap,
+  esbK: Record<string, number>
+): CalculatedItem {
+  const k = itemKey(it);
+  const s = state[k] || {};
+  const g = ev(s.g);
+  const h = ev(s.h);
+  const l = ev(s.l);
+  const has = (s.g || '').trim() !== '' || (s.h || '').trim() !== '';
+  const q =
+    (g == null || Number.isNaN(g) ? 0 : g) +
+    (h == null || Number.isNaN(h) ? 0 : h);
+
+  const j =
+    s.j != null && s.j !== ''
+      ? { v: ev(s.j), src: 'manual' }
+      : { v: it.tj, src: it.tj == null ? 'kosong' : '' };
+
+  const manualK = ev(s.k);
+  const kk =
+    (s.k || '').trim() !== '' && manualK != null && !Number.isNaN(manualK)
+      ? manualK
+      : esbK[k];
+
+  const m =
+    (j.v == null || Number.isNaN(j.v) ? 0 : j.v) -
+    (kk == null || Number.isNaN(kk) ? 0 : kk) +
+    (l == null || Number.isNaN(l) ? 0 : l);
+
+  return { g, h, l, q, has, j, k: kk, m, n: q - m, s };
+}
+
+export function setV(doc: Document, c: Element | undefined, v: number | null) {
+  if (!c) return;
+  c.removeAttribute('t');
+  let e = c.getElementsByTagNameNS(NS, 'v')[0];
+  if (v == null || Number.isNaN(v)) {
+    if (e) c.removeChild(e);
+    return;
+  }
+  if (!e) {
+    e = doc.createElementNS(NS, 'v');
+    c.appendChild(e);
+  }
+  e.textContent = String(v);
+}
+
+export function putCell(
+  doc: Document,
+  row: Element,
+  col: string,
+  v: number | null,
+  f: string | null,
+  sty: string | null | undefined
+) {
+  const ref = col + (row.getAttribute('r') || '');
+  let c = Array.from(row.children).find((x) => x.getAttribute('r') === ref);
+  if (!c) {
+    c = doc.createElementNS(NS, 'c');
+    c.setAttribute('r', ref);
+    if (sty) c.setAttribute('s', sty);
+    const ci = (x: string) =>
+      Array.from(x).reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0);
+    const bf = Array.from(row.children).find(
+      (x) => ci(colOf(x.getAttribute('r') || '')) > ci(col)
+    );
+    row.insertBefore(c, bf || null);
+  }
+  while (c.firstChild) c.removeChild(c.firstChild);
+  c.removeAttribute('t');
+  if (f) {
+    const fe = doc.createElementNS(NS, 'f');
+    fe.textContent = f;
+    c.appendChild(fe);
+  }
+  if (v != null && !Number.isNaN(v)) {
+    const ve = doc.createElementNS(NS, 'v');
+    ve.textContent = String(v);
+    c.appendChild(ve);
+  }
+}
+
+export async function makeSOFile(
+  template: SOTemplate,
+  state: SOStateMap,
+  esbK: Record<string, number>
+): Promise<Blob> {
+  const zip = await JSZip.loadAsync(template.buf);
+  const origFile = zip.file.bind(zip);
+  const zf = (p: string, d: string | Uint8Array) =>
+    origFile(p, d, { createFolders: false });
+
+  const mainFile = zip.file(template.main);
+  if (!mainFile) throw new Error('Worksheet utama tidak ditemukan.');
+
+  const doc = pd(await mainFile.async('string'));
+  const rows: Record<string, Element> = {};
+  Array.from(doc.getElementsByTagNameNS(NS, 'row')).forEach((r) => {
+    const num = r.getAttribute('r');
+    if (num) rows[num] = r;
+  });
+
+  const sty: Record<string, string> = {};
+  for (const r of Object.values(rows)) {
+    for (const c of Array.from(r.children)) {
+      const col = colOf(c.getAttribute('r') || '');
+      const sAttr = c.getAttribute('s');
+      if (!sty[col] && sAttr) sty[col] = sAttr;
+    }
+  }
+
+  const Iv: Record<number, number> = {};
+  for (const it of template.items) {
+    const row = rows[String(it.row)];
+    if (!row) continue;
+    const c = calcItem(it, state, esbK);
+    const s = c.s;
+
+    for (const [fKey, col] of [
+      ['g', 'G'],
+      ['h', 'H'],
+    ] as const) {
+      const raw = (s[fKey] || '').trim();
+      const v = ev(raw);
+      const origFormula = fKey === 'g' ? it.gf : it.hf;
+      const origVal = fKey === 'g' ? it.g : it.h;
+      if (raw !== '' && v != null && !Number.isNaN(v)) {
+        const formula =
+          origFormula &&
+          raw === String(origVal).trim() &&
+          ev(origFormula) != null &&
+          !Number.isNaN(ev(origFormula))
+            ? origFormula
+            : isExpr(raw)
+              ? raw
+                  .replace(/\s/g, '')
+                  .replace(/×/g, '*')
+                  .replace(/,/g, '.')
+                  .replace(/^=/, '')
+              : null;
+        putCell(doc, row, col, v, formula, sty[col]);
+      } else {
+        putCell(doc, row, col, null, null, sty[col]);
+      }
+    }
+
+    putCell(
+      doc,
+      row,
+      'J',
+      c.j.v == null || Number.isNaN(c.j.v) ? null : c.j.v,
+      null,
+      sty.J
+    );
+    putCell(doc, row, 'K', c.k == null ? null : c.k, null, sty.K);
+    putCell(
+      doc,
+      row,
+      'L',
+      (s.l || '').trim() === '' || c.l == null || Number.isNaN(c.l) ? null : c.l,
+      null,
+      sty.L
+    );
+
+    const m = cellMap(row);
+    setV(doc, m.I, c.q);
+    setV(doc, m.M, c.m);
+    setV(doc, m.N, c.n);
+    Iv[it.row] = c.q;
+  }
+
+  zf(template.main, new XMLSerializer().serializeToString(doc));
+
+  const re = /^'HITUNG-HITUNGAN DARI ESB'!I(\d+)(?:([*/])(\d+))?$/;
+  for (const sh of template.sheets) {
+    if (sh.path === template.main) continue;
+    const shFile = zip.file(sh.path);
+    if (!shFile) continue;
+    const d = pd(await shFile.async('string'));
+    let changed = false;
+    for (const c of Array.from(d.getElementsByTagNameNS(NS, 'c'))) {
+      const f = c.getElementsByTagNameNS(NS, 'f')[0];
+      if (!f) continue;
+      const m = re.exec((f.textContent || '').trim());
+      if (!m) continue;
+      let v = Iv[+m[1]];
+      if (v == null) v = 0;
+      if (m[2] === '/') v /= +m[3];
+      else if (m[2] === '*') v *= +m[3];
+      setV(d, c, v);
+      changed = true;
+    }
+    if (changed) zf(sh.path, new XMLSerializer().serializeToString(d));
+  }
+
+  // Export as .xlsm with VBA project & SALIN drawing button in P1
+  const rd = async (p: string, fn: (s: string) => string) => {
+    const f = zip.file(p);
+    if (f) zf(p, fn(await f.async('string')));
+  };
+
+  await rd('xl/workbook.xml', (s) => {
+    s = s.replace(
+      /<calcPr([^>]*?)\s*\/>/,
+      (_a, b: string) =>
+        '<calcPr' +
+        b.replace(/\s*fullCalcOnLoad="[^"]*"/, '') +
+        ' fullCalcOnLoad="1"/>'
+    );
+    return /<workbookPr[^>]*codeName=/.test(s)
+      ? s
+      : s.replace(
+          /<workbookPr([^>]*?)(\/?)>/,
+          '<workbookPr$1 codeName="ThisWorkbook"$2>'
+        );
+  });
+
+  zip.remove('xl/calcChain.xml');
+  zf(
+    'xl/vbaProject.bin',
+    Uint8Array.from(atob(VBA64), (ch) => ch.charCodeAt(0))
+  );
+
+  await rd('[Content_Types].xml', (s) => {
+    s = s.replace(/<Override[^>]*calcChain[^>]*\/>/g, '');
+    if (!/Extension="bin"/.test(s)) {
+      s = s.replace(
+        '<Default ',
+        '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/><Default '
+      );
+    }
+    return s.replace(
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml',
+      'application/vnd.ms-excel.sheet.macroEnabled.main+xml'
+    );
+  });
+
+  await rd('xl/_rels/workbook.xml.rels', (s) => {
+    s = s.replace(/<Relationship [^>]*calcChain[^>]*\/>/g, '');
+    return /vbaProject/.test(s)
+      ? s
+      : s.replace(
+          '</Relationships>',
+          '<Relationship Id="rIdVba" Type="http://schemas.openxmlformats.org/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>'
+        );
+  });
+
+  const CN: Record<string, string> = {
+    'HITUNG-HITUNGAN DARI ESB': 'Sheet2',
+    REPORT: 'Sheet1',
+  };
+  for (const sh of template.sheets) {
+    const cn = CN[sh.name];
+    if (!cn) continue;
+    await rd(sh.path, (s) =>
+      /<sheetPr[^>]*codeName=/.test(s)
+        ? s
+        : /<sheetPr/.test(s)
+          ? s.replace('<sheetPr', '<sheetPr codeName="' + cn + '"')
+          : s.replace(/(<worksheet[^>]*>)/, '$1<sheetPr codeName="' + cn + '"/>')
+    );
+  }
+
+  const mp = template.main;
+  const rp = mp.replace('worksheets/', 'worksheets/_rels/') + '.rels';
+  const rf = zip.file(rp);
+  const rx = rf ? await rf.async('string') : '';
+  const dm = /Target="\.\.\/drawings\/([^"]+)"/.exec(rx);
+
+  if (dm) {
+    zf('xl/drawings/' + dm[1], DRAW);
+  } else {
+    zf('xl/drawings/drawingSalin.xml', DRAW);
+    zf(
+      rp,
+      (
+        rx ||
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
+      ).replace(
+        '</Relationships>',
+        '<Relationship Id="rIdSalin" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawingSalin.xml"/></Relationships>'
+      )
+    );
+    await rd(mp, (s) =>
+      s.replace(
+        /<tableParts|<extLst|<\/worksheet>/,
+        (m) => '<drawing r:id="rIdSalin"/>' + m
+      )
+    );
+    await rd('[Content_Types].xml', (s) =>
+      s.replace(
+        '</Types>',
+        '<Override PartName="/xl/drawings/drawingSalin.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>'
+      )
+    );
+  }
+
+  return zip.generateAsync({
+    type: 'blob',
+    compression: 'DEFLATE',
+    mimeType: 'application/vnd.ms-excel.sheet.macroEnabled.12',
+  });
+}
+
+export function downloadBlob(filename: string, data: Blob | string) {
+  const b = data instanceof Blob ? data : new Blob([data]);
+  const url = URL.createObjectURL(b);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+    a.remove();
+  }, 5000);
+}

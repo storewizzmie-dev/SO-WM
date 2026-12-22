@@ -1,0 +1,6 @@
+{
+  "name": "Stok Opname Harian",
+  "description": "Aplikasi pencatatan Stok Opname harian (SO_DAILY) dan Berita Acara Waste restoran dengan integrasi penjualan ESB, impor data Station, serta ekspor Excel berumus dan lampiran foto.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
