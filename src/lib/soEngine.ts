@@ -827,14 +827,90 @@ export function ovbaEnc(d: Uint8Array): Uint8Array {
 }
 
 interface CFBEntryLike {
-  content: Uint8Array | number[];
+  name: string;
+  type: number;
+  color: number;
+  L: number;
+  R: number;
+  C: number;
+  content: Uint8Array | number[] | null;
   size: number;
 }
 
+interface CFBContainerLike {
+  FullPaths: string[];
+  FileIndex: CFBEntryLike[];
+}
+
 interface CFBLike {
-  read: (data: Uint8Array, opts: { type: 'buffer' }) => unknown;
-  find: (cfb: unknown, path: string) => CFBEntryLike | null;
-  write: (cfb: unknown, opts: { type: 'buffer' }) => ArrayLike<number>;
+  read: (data: Uint8Array, opts: { type: 'buffer' }) => CFBContainerLike;
+  find: (cfb: CFBContainerLike, path: string) => CFBEntryLike | null;
+  write: (cfb: CFBContainerLike, opts: { type: 'buffer' }) => ArrayLike<number>;
+  utils: {
+    cfb_del: (cfb: CFBContainerLike, name: string) => boolean;
+    cfb_gc: (cfb: CFBContainerLike) => void;
+  };
+}
+
+function msCfbNameCmp(a: string, b: string): number {
+  if (a.length !== b.length) return a.length - b.length;
+  const ua = a.toUpperCase();
+  const ub = b.toUpperCase();
+  return ua < ub ? -1 : ua > ub ? 1 : 0;
+}
+
+function buildBalancedRBTree(
+  indices: number[],
+  fileIndex: CFBEntryLike[]
+): number {
+  if (indices.length === 0) return -1;
+  const maxDepth = Math.floor(Math.log2(indices.length));
+  const build = (lo: number, hi: number, depth: number): number => {
+    if (lo > hi) return -1;
+    const mid = (lo + hi) >> 1;
+    const idx = indices[mid];
+    const node = fileIndex[idx];
+    node.L = build(lo, mid - 1, depth + 1);
+    node.R = build(mid + 1, hi, depth + 1);
+    // Color nodes at the deepest incomplete level RED (0), all others BLACK (1)
+    node.color = depth > 0 && depth === maxDepth ? 0 : 1;
+    return idx;
+  };
+  const root = build(0, indices.length - 1, 0);
+  if (root !== -1) fileIndex[root].color = 1;
+  return root;
+}
+
+function balanceCfbDirectory(cfb: CFBContainerLike): void {
+  const childrenByParent = new Map<string, number[]>();
+  for (let i = 1; i < cfb.FullPaths.length; i++) {
+    const p = cfb.FullPaths[i];
+    const trimmed = p.endsWith('/') ? p.slice(0, -1) : p;
+    const parent = trimmed.slice(0, trimmed.lastIndexOf('/') + 1);
+    const list = childrenByParent.get(parent) || [];
+    list.push(i);
+    childrenByParent.set(parent, list);
+  }
+  for (let i = 0; i < cfb.FullPaths.length; i++) {
+    const e = cfb.FileIndex[i];
+    e.L = -1;
+    e.R = -1;
+    e.C = -1;
+    e.color = 1;
+  }
+  for (let i = 0; i < cfb.FullPaths.length; i++) {
+    const p = cfb.FullPaths[i];
+    const e = cfb.FileIndex[i];
+    if (e.type === 5 || e.type === 1) {
+      const kids = childrenByParent.get(p);
+      if (kids && kids.length > 0) {
+        kids.sort((ia, ib) =>
+          msCfbNameCmp(cfb.FileIndex[ia].name, cfb.FileIndex[ib].name)
+        );
+        e.C = buildBalancedRBTree(kids, cfb.FileIndex);
+      }
+    }
+  }
 }
 
 const vbaCache: Record<string, Uint8Array> = {};
@@ -853,7 +929,7 @@ export function buildVba(url: string): Uint8Array {
     const fnd = (p: string) => of(cfb, p)!;
     const src = SRC_TPL.replace('{{URL}}', url.replace(/"/g, ''));
     const dirE = fnd('/VBA/dir');
-    const dir = ovbaDec(new Uint8Array(dirE.content));
+    const dir = ovbaDec(new Uint8Array(dirE.content!));
     const dv = new DataView(dir.buffer, dir.byteOffset);
     const offs: Record<string, number> = {};
     let i = 0;
@@ -875,7 +951,7 @@ export function buildVba(url: string): Uint8Array {
       const nc =
         m === 'Module1'
           ? ovbaEnc(Uint8Array.from(src, (ch) => ch.charCodeAt(0) & 255))
-          : new Uint8Array(e.content).slice(offs[m]);
+          : new Uint8Array(e.content!).slice(offs[m]);
       e.content = nc;
       e.size = nc.length;
     }
@@ -885,6 +961,17 @@ export function buildVba(url: string): Uint8Array {
     const dc = ovbaEnc(dir);
     dirE.content = dc;
     dirE.size = dc.length;
+
+    // Remove stale compiled p-code cache streams (__SRP_*) so Excel recompiles cleanly without VBE7 crashes
+    const srpPaths = cfb.FullPaths.filter((p) => /\/VBA\/__SRP_\d+$/.test(p));
+    for (const p of srpPaths) {
+      const rootPrefix = cfb.FullPaths[0].replace(/\/$/, '');
+      const rel = p.startsWith(rootPrefix) ? p.slice(rootPrefix.length) : p;
+      C.utils.cfb_del(cfb, rel);
+    }
+    C.utils.cfb_gc(cfb);
+    balanceCfbDirectory(cfb);
+
     return (vbaCache[url] = new Uint8Array(C.write(cfb, { type: 'buffer' })));
   } finally {
     C.find = of;
