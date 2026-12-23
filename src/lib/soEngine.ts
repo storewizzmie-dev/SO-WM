@@ -1,6 +1,14 @@
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
-import { BIN64, DRAW, SRC_TPL } from '../data/embeddedAssets';
+import {
+  BIN64,
+  DEFAULT_SALES_TEMPLATE_FILENAME,
+  DEFAULT_SO_TEMPLATE_FILENAME,
+  DRAW,
+  SALES_TPL64,
+  SO_TPL64,
+  SRC_TPL,
+} from '../data/embeddedAssets';
 
 export const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 export const RNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -283,11 +291,13 @@ export async function getSheets(zip: JSZip): Promise<SheetRef[]> {
   }));
 }
 
-export async function parseSOTemplate(file: File): Promise<{
+export async function parseSOTemplateBuffer(
+  buf: ArrayBuffer,
+  name: string
+): Promise<{
   template: SOTemplate;
   initialState: SOStateMap;
 }> {
-  const buf = await file.arrayBuffer();
   const zip = await JSZip.loadAsync(buf);
   const sh = await getSheets(zip);
   const main = sh.find((s) => /HITUNG/i.test(s.name)) || sh[sh.length - 1];
@@ -362,7 +372,7 @@ export async function parseSOTemplate(file: File): Promise<{
     main: main.path,
     sheets: sh,
     items,
-    name: file.name,
+    name,
   };
 
   const initialState: SOStateMap = {};
@@ -371,6 +381,92 @@ export async function parseSOTemplate(file: File): Promise<{
   });
 
   return { template, initialState };
+}
+
+export async function parseSOTemplate(file: File): Promise<{
+  template: SOTemplate;
+  initialState: SOStateMap;
+}> {
+  const buf = await file.arrayBuffer();
+  return parseSOTemplateBuffer(buf, file.name);
+}
+
+export async function loadEmbeddedSOTemplate(): Promise<SOTemplate> {
+  const bytes = Uint8Array.from(atob(SO_TPL64), (ch) => ch.charCodeAt(0));
+  const { template } = await parseSOTemplateBuffer(
+    bytes.buffer,
+    DEFAULT_SO_TEMPLATE_FILENAME
+  );
+  return template;
+}
+
+export async function loadEmbeddedSalesTemplate(): Promise<SOTemplate> {
+  const bytes = Uint8Array.from(atob(SALES_TPL64), (ch) => ch.charCodeAt(0));
+  const { template } = await parseSOTemplateBuffer(
+    bytes.buffer,
+    DEFAULT_SALES_TEMPLATE_FILENAME
+  );
+  return template;
+}
+
+const TPL_DB_NAME = 'so_daily_cache';
+const TPL_STORE_NAME = 'templates';
+
+function openTemplateDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(TPL_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(TPL_STORE_NAME)) {
+        req.result.createObjectStore(TPL_STORE_NAME);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function saveCachedTemplate(
+  buf: ArrayBuffer,
+  name: string,
+  key = 'so_template'
+): Promise<void> {
+  try {
+    if (typeof indexedDB === 'undefined') return;
+    const db = await openTemplateDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(TPL_STORE_NAME, 'readwrite');
+      tx.objectStore(TPL_STORE_NAME).put({ buf: buf.slice(0), name }, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function loadCachedTemplate(
+  key = 'so_template'
+): Promise<{
+  buf: ArrayBuffer;
+  name: string;
+} | null> {
+  try {
+    if (typeof indexedDB === 'undefined') return null;
+    const db = await openTemplateDB();
+    const res = await new Promise<{ buf: ArrayBuffer; name: string } | null>(
+      (resolve, reject) => {
+        const tx = db.transaction(TPL_STORE_NAME, 'readonly');
+        const req = tx.objectStore(TPL_STORE_NAME).get(key);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      }
+    );
+    db.close();
+    return res && res.buf && res.name ? res : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function parseESBFile(file: File): Promise<ESBData> {
@@ -970,8 +1066,35 @@ function lockProjectUnviewable(projText: string): string {
 
 const vbaCache: Record<string, Uint8Array> = {};
 
-export function buildVba(url: string): Uint8Array {
-  if (vbaCache[url]) return vbaCache[url];
+export type VbaVariant = 'so_daily' | 'sales';
+
+function buildVbaSource(url: string, variant: VbaVariant): string {
+  let src = SRC_TPL.replace('{{URL}}', url.replace(/"/g, ''));
+  if (variant === 'sales') {
+    src = src
+      .replace(
+        'wsTujuan.Range("K" & barisAwal & ":K" & lastRowT)',
+        'wsTujuan.Range("D" & barisAwal & ":D" & lastRowT)'
+      )
+      .replace(
+        'NormalisasiUnit(wsTujuan.Cells(i, "F").Value)',
+        'NormalisasiUnit(wsTujuan.Cells(i, "C").Value)'
+      )
+      .replace(
+        'NormalisasiUnit(wsTujuan.Cells(j, "F").Value)',
+        'NormalisasiUnit(wsTujuan.Cells(j, "C").Value)'
+      )
+      .replace('With ws.Cells(baris, "K")', 'With ws.Cells(baris, "D")');
+  }
+  return src;
+}
+
+export function buildVba(
+  url: string,
+  variant: VbaVariant = 'so_daily'
+): Uint8Array {
+  const cacheKey = `${variant}|${url}`;
+  if (vbaCache[cacheKey]) return vbaCache[cacheKey];
   const C = XLSX.CFB as unknown as CFBLike;
   const of = C.find;
   C.find = (c, p) =>
@@ -982,7 +1105,7 @@ export function buildVba(url: string): Uint8Array {
       { type: 'buffer' }
     );
     const fnd = (p: string) => of(cfb, p)!;
-    const src = SRC_TPL.replace('{{URL}}', url.replace(/"/g, ''));
+    const src = buildVbaSource(url, variant);
     const dirE = fnd('/VBA/dir');
     const dir = ovbaDec(new Uint8Array(dirE.content!));
     const dv = new DataView(dir.buffer, dir.byteOffset);
@@ -1041,7 +1164,9 @@ export function buildVba(url: string): Uint8Array {
     C.utils.cfb_gc(cfb);
     balanceCfbDirectory(cfb);
 
-    return (vbaCache[url] = new Uint8Array(C.write(cfb, { type: 'buffer' })));
+    return (vbaCache[cacheKey] = new Uint8Array(
+      C.write(cfb, { type: 'buffer' })
+    ));
   } finally {
     C.find = of;
   }
@@ -1051,8 +1176,10 @@ export async function makeSOFile(
   template: SOTemplate,
   state: SOStateMap,
   esbK: Record<string, number>,
-  statusUrl: string
+  statusUrl: string,
+  options?: { blank?: boolean }
 ): Promise<Blob> {
+  const isBlank = !!options?.blank;
   const zip = await JSZip.loadAsync(template.buf);
   const origFile = zip.file.bind(zip);
   const zf = (p: string, d: string | Uint8Array) =>
@@ -1081,6 +1208,22 @@ export async function makeSOFile(
   for (const it of template.items) {
     const row = rows[String(it.row)];
     if (!row) continue;
+
+    if (isBlank) {
+      putCell(doc, row, 'G', null, null, sty.G);
+      putCell(doc, row, 'H', null, null, sty.H);
+      putCell(doc, row, 'J', null, null, sty.J);
+      putCell(doc, row, 'K', null, null, sty.K);
+      putCell(doc, row, 'L', null, null, sty.L);
+
+      const m = cellMap(row);
+      setV(doc, m.I, 0);
+      setV(doc, m.M, 0);
+      setV(doc, m.N, 0);
+      Iv[it.row] = 0;
+      continue;
+    }
+
     const c = calcItem(it, state, esbK);
     const s = c.s;
 
@@ -1236,6 +1379,246 @@ export async function makeSOFile(
     zf('xl/drawings/' + dm[1], DRAW);
   } else {
     zf('xl/drawings/drawingSalin.xml', DRAW);
+    zf(
+      rp,
+      (
+        rx ||
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
+      ).replace(
+        '</Relationships>',
+        '<Relationship Id="rIdSalin" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawingSalin.xml"/></Relationships>'
+      )
+    );
+    await rd(mp, (s) =>
+      s.replace(
+        /<tableParts|<extLst|<\/worksheet>/,
+        (m) => '<drawing r:id="rIdSalin"/>' + m
+      )
+    );
+    await rd('[Content_Types].xml', (s) =>
+      s.replace(
+        '</Types>',
+        '<Override PartName="/xl/drawings/drawingSalin.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>'
+      )
+    );
+  }
+
+  return zip.generateAsync({
+    type: 'blob',
+    compression: 'DEFLATE',
+    mimeType: 'application/vnd.ms-excel.sheet.macroEnabled.12',
+  });
+}
+
+export async function makeBlankTemplateFile(
+  template: SOTemplate,
+  statusUrl: string
+): Promise<Blob> {
+  return makeSOFile(template, {}, {}, statusUrl, { blank: true });
+}
+
+const DRAW_SALES = DRAW.replace(
+  '<xdr:from><xdr:col>15</xdr:col><xdr:colOff>49496</xdr:colOff>',
+  '<xdr:from><xdr:col>4</xdr:col><xdr:colOff>114300</xdr:colOff>'
+)
+  .replace(
+    '<xdr:to><xdr:col>16</xdr:col><xdr:colOff>174512</xdr:colOff>',
+    '<xdr:to><xdr:col>5</xdr:col><xdr:colOff>114300</xdr:colOff>'
+  )
+  .replace('<a:off x="13937320"', '<a:off x="4800000"');
+
+export async function makeSalesTemplateFile(
+  template: SOTemplate,
+  statusUrl: string
+): Promise<Blob> {
+  const zip = await JSZip.loadAsync(template.buf);
+  const origFile = zip.file.bind(zip);
+  const zf = (p: string, d: string | Uint8Array) =>
+    origFile(p, d, { createFolders: false });
+
+  const mainFile = zip.file(template.main);
+  if (!mainFile) throw new Error('Worksheet utama tidak ditemukan.');
+
+  const doc = pd(await mainFile.async('string'));
+
+  // Rebuild every row to keep ONLY 4 columns: A (No), B (Product Name), C (Unit <- old F), D (Penjualan ESB <- old K)
+  const allRows = Array.from(doc.getElementsByTagNameNS(NS, 'row'));
+  let maxRow = 4;
+  for (const row of allRows) {
+    const rNum = parseInt(row.getAttribute('r') || '0', 10);
+    if (!rNum) continue;
+    if (rNum > maxRow) maxRow = rNum;
+    const m = cellMap(row);
+
+    const nextCells: Element[] = [];
+    if (rNum >= 1 && rNum <= 3) {
+      for (const col of ['A', 'B', 'C', 'D']) {
+        const srcCell =
+          rNum === 3 && col === 'D' ? m.O || m.D : m[col];
+        const cell = srcCell
+          ? (srcCell.cloneNode(true) as Element)
+          : doc.createElementNS(NS, 'c');
+        cell.setAttribute('r', col + rNum);
+        nextCells.push(cell);
+      }
+    } else if (rNum === 4) {
+      const mapping: [string, Element | undefined][] = [
+        ['A', m.A],
+        ['B', m.B],
+        ['C', m.F],
+        ['D', m.K],
+      ];
+      for (const [col, srcCell] of mapping) {
+        if (!srcCell) continue;
+        const cell = srcCell.cloneNode(true) as Element;
+        cell.setAttribute('r', col + rNum);
+        nextCells.push(cell);
+      }
+    } else {
+      const mapping: [string, Element | undefined, boolean][] = [
+        ['A', m.A, false],
+        ['B', m.B, false],
+        ['C', m.F, false],
+        ['D', m.K, true],
+      ];
+      for (const [col, srcCell, clearValue] of mapping) {
+        const cell = srcCell
+          ? (srcCell.cloneNode(true) as Element)
+          : doc.createElementNS(NS, 'c');
+        cell.setAttribute('r', col + rNum);
+        if (clearValue) {
+          while (cell.firstChild) cell.removeChild(cell.firstChild);
+          cell.removeAttribute('t');
+        }
+        nextCells.push(cell);
+      }
+    }
+
+    while (row.firstChild) row.removeChild(row.firstChild);
+    row.setAttribute('spans', '1:4');
+    for (const c of nextCells) row.appendChild(c);
+  }
+
+  // Update dimension
+  const dim = doc.getElementsByTagNameNS(NS, 'dimension')[0];
+  if (dim) dim.setAttribute('ref', `A1:F${maxRow}`);
+
+  // Update selection
+  const sel = doc.getElementsByTagNameNS(NS, 'selection')[0];
+  if (sel) {
+    sel.setAttribute('activeCell', 'D5');
+    sel.setAttribute('sqref', 'D5');
+  }
+
+  // Update cols to clean unhidden 4-column layout
+  const colsEl = doc.getElementsByTagNameNS(NS, 'cols')[0];
+  if (colsEl) {
+    while (colsEl.firstChild) colsEl.removeChild(colsEl.firstChild);
+    const colSpecs: Array<{
+      min: string;
+      max: string;
+      width: string;
+      style: string;
+      bestFit?: boolean;
+      customWidth?: boolean;
+    }> = [
+      { min: '1', max: '1', width: '4.85546875', style: '21', customWidth: true },
+      { min: '2', max: '2', width: '34.42578125', style: '21', bestFit: true, customWidth: true },
+      { min: '3', max: '3', width: '14.5', style: '21', bestFit: true, customWidth: true },
+      { min: '4', max: '4', width: '15', style: '21', bestFit: true, customWidth: true },
+      { min: '5', max: '6', width: '14.42578125', style: '21', customWidth: true },
+      { min: '7', max: '16384', width: '12.5703125', style: '21' },
+    ];
+    for (const spec of colSpecs) {
+      const colEl = doc.createElementNS(NS, 'col');
+      colEl.setAttribute('min', spec.min);
+      colEl.setAttribute('max', spec.max);
+      colEl.setAttribute('width', spec.width);
+      colEl.setAttribute('style', spec.style);
+      if (spec.bestFit) colEl.setAttribute('bestFit', '1');
+      if (spec.customWidth) colEl.setAttribute('customWidth', '1');
+      colsEl.appendChild(colEl);
+    }
+  }
+
+  // Update merged title banner A1:O3 -> A1:D3
+  const mergeCells = doc.getElementsByTagNameNS(NS, 'mergeCells')[0];
+  if (mergeCells) {
+    while (mergeCells.firstChild) mergeCells.removeChild(mergeCells.firstChild);
+    mergeCells.setAttribute('count', '1');
+    const mc = doc.createElementNS(NS, 'mergeCell');
+    mc.setAttribute('ref', 'A1:D3');
+    mergeCells.appendChild(mc);
+  }
+
+  zf(template.main, new XMLSerializer().serializeToString(doc));
+
+  const rd = async (p: string, fn: (s: string) => string) => {
+    const f = zip.file(p);
+    if (f) zf(p, fn(await f.async('string')));
+  };
+
+  await rd('xl/workbook.xml', (s) => {
+    s = s.replace(
+      /<calcPr([^>]*?)\s*\/>/,
+      (_a, b: string) =>
+        '<calcPr' +
+        b.replace(/\s*fullCalcOnLoad="[^"]*"/, '') +
+        ' fullCalcOnLoad="1"/>'
+    );
+    return /<workbookPr[^>]*codeName=/.test(s)
+      ? s
+      : s.replace(
+          /<workbookPr([^>]*?)(\/?)>/,
+          '<workbookPr$1 codeName="ThisWorkbook"$2>'
+        );
+  });
+
+  zip.remove('xl/calcChain.xml');
+  zf('xl/vbaProject.bin', buildVba(statusUrl, 'sales'));
+
+  await rd('[Content_Types].xml', (s) => {
+    s = s.replace(/<Override[^>]*calcChain[^>]*\/>/g, '');
+    if (!/Extension="bin"/.test(s)) {
+      s = s.replace(
+        '<Default ',
+        '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/><Default '
+      );
+    }
+    return s.replace(
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml',
+      'application/vnd.ms-excel.sheet.macroEnabled.main+xml'
+    );
+  });
+
+  await rd('xl/_rels/workbook.xml.rels', (s) => {
+    s = s.replace(/<Relationship [^>]*calcChain[^>]*\/>/g, '');
+    return /vbaProject/.test(s)
+      ? s
+      : s.replace(
+          '</Relationships>',
+          '<Relationship Id="rIdVba" Type="http://schemas.openxmlformats.org/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>'
+        );
+  });
+
+  await rd(template.main, (s) =>
+    /<sheetPr[^>]*codeName=/.test(s)
+      ? s
+      : /<sheetPr/.test(s)
+        ? s.replace('<sheetPr', '<sheetPr codeName="Sheet2"')
+        : s.replace(/(<worksheet[^>]*>)/, '$1<sheetPr codeName="Sheet2"/>')
+  );
+
+  const mp = template.main;
+  const rp = mp.replace('worksheets/', 'worksheets/_rels/') + '.rels';
+  const rf = zip.file(rp);
+  const rx = rf ? await rf.async('string') : '';
+  const dm = /Target="\.\.\/drawings\/([^"]+)"/.exec(rx);
+
+  if (dm) {
+    zf('xl/drawings/' + dm[1], DRAW_SALES);
+  } else {
+    zf('xl/drawings/drawingSalin.xml', DRAW_SALES);
     zf(
       rp,
       (

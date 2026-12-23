@@ -2,11 +2,16 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ClipboardList,
   Download,
+  FileDown,
   Loader2,
   Moon,
   Sun,
   Trash,
 } from 'lucide-react';
+import {
+  DownloadTemplateChoice,
+  DownloadView,
+} from './components/DownloadView';
 import { StokOpnameView } from './components/StokOpnameView';
 import { WasteView } from './components/WasteView';
 import {
@@ -17,7 +22,11 @@ import {
   StationImportResult,
   calcItem,
   downloadBlob,
+  loadEmbeddedSOTemplate,
+  loadEmbeddedSalesTemplate,
+  makeBlankTemplateFile,
   makeSOFile,
+  makeSalesTemplateFile,
   matchESB,
   parseESBFile,
   parseSOTemplate,
@@ -34,7 +43,7 @@ import {
   shrinkImage,
 } from './lib/wasteEngine';
 
-type ActiveModule = 'so' | 'waste';
+type ActiveModule = 'so' | 'waste' | 'download';
 
 export default function App() {
   const [activeModule, setActiveModule] = useState<ActiveModule>('so');
@@ -107,7 +116,24 @@ export default function App() {
     isError: boolean;
   } | null>(null);
 
-  // Auto-load embedded Waste template on mount (same as original index.html)
+  // --- Download Template State ---
+  const [downloadChoice, setDownloadChoice] =
+    useState<DownloadTemplateChoice>('so_daily');
+  const [embeddedSoTemplate, setEmbeddedSoTemplate] =
+    useState<SOTemplate | null>(null);
+  const [soTplLoading, setSoTplLoading] = useState(true);
+  const [soTplError, setSoTplError] = useState<string | null>(null);
+  const [embeddedSalesTemplate, setEmbeddedSalesTemplate] =
+    useState<SOTemplate | null>(null);
+  const [salesTplLoading, setSalesTplLoading] = useState(true);
+  const [salesTplError, setSalesTplError] = useState<string | null>(null);
+  const [downloadExporting, setDownloadExporting] = useState(false);
+  const [downloadMsg, setDownloadMsg] = useState<{
+    text: string;
+    isError: boolean;
+  } | null>(null);
+
+  // Auto-load embedded Waste, SO Daily, & SO Salles templates on mount
   useEffect(() => {
     let active = true;
     loadEmbeddedWasteTemplate()
@@ -123,6 +149,35 @@ export default function App() {
       .finally(() => {
         if (active) setWasteLoading(false);
       });
+
+    loadEmbeddedSOTemplate()
+      .then((tpl) => {
+        if (!active) return;
+        setEmbeddedSoTemplate(tpl);
+        setSoTplError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setSoTplError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (active) setSoTplLoading(false);
+      });
+
+    loadEmbeddedSalesTemplate()
+      .then((tpl) => {
+        if (!active) return;
+        setEmbeddedSalesTemplate(tpl);
+        setSalesTplError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setSalesTplError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (active) setSalesTplLoading(false);
+      });
+
     return () => {
       active = false;
     };
@@ -347,6 +402,57 @@ export default function App() {
     }
   }, [wasteTemplate, wasteExporting, wasteState, wasteDate]);
 
+  // --- Download Template Handler ---
+  const handleDownloadSelectedTemplate = useCallback(async () => {
+    if (downloadExporting) return;
+    const isSoDaily = downloadChoice === 'so_daily';
+    const targetTemplate = isSoDaily
+      ? embeddedSoTemplate
+      : embeddedSalesTemplate;
+    if (!targetTemplate) return;
+
+    if (!/^https?:\/\/\S+$/.test(statusUrl.trim())) {
+      setDownloadMsg({
+        text: 'Isi alamat status.txt dulu (kolom di atas).',
+        isError: true,
+      });
+      return;
+    }
+
+    setDownloadExporting(true);
+    setDownloadMsg({
+      text: isSoDaily
+        ? 'Menyiapkan Template SO Daily…'
+        : 'Menyiapkan Template Salles…',
+      isError: false,
+    });
+    try {
+      const blob = isSoDaily
+        ? await makeBlankTemplateFile(targetTemplate, statusUrl.trim())
+        : await makeSalesTemplateFile(targetTemplate, statusUrl.trim());
+      const dateSuffix = soDate.split('-').reverse().join('-');
+      const fn = isSoDaily
+        ? `Template SO DAILY_${dateSuffix}.xlsm`
+        : `TEMPLATE SO SALLES_${dateSuffix}.xlsm`;
+      downloadBlob(fn, blob);
+      setDownloadMsg({ text: 'Tersimpan: ' + fn, isError: false });
+    } catch (e) {
+      setDownloadMsg({
+        text: 'Gagal: ' + (e instanceof Error ? e.message : String(e)),
+        isError: true,
+      });
+    } finally {
+      setDownloadExporting(false);
+    }
+  }, [
+    downloadChoice,
+    downloadExporting,
+    embeddedSoTemplate,
+    embeddedSalesTemplate,
+    statusUrl,
+    soDate,
+  ]);
+
   // --- Sidebar Live Counts ---
   const soFilledCount = useMemo(() => {
     if (!template) return 0;
@@ -367,16 +473,42 @@ export default function App() {
     return count;
   }, [wasteTemplate, wasteState]);
 
-  const activeMsg = activeModule === 'so' ? soMsg : wasteMsg;
+  const downloadChoiceReady =
+    downloadChoice === 'so_daily'
+      ? !!embeddedSoTemplate
+      : !!embeddedSalesTemplate;
+  const activeMsg =
+    activeModule === 'so'
+      ? soMsg
+      : activeModule === 'waste'
+        ? wasteMsg
+        : downloadMsg;
   const canDownload =
     activeModule === 'so'
       ? !!template && !soExporting
-      : !!wasteTemplate && !wasteExporting;
-  const isExporting = activeModule === 'so' ? soExporting : wasteExporting;
+      : activeModule === 'waste'
+        ? !!wasteTemplate && !wasteExporting
+        : downloadChoiceReady && !downloadExporting;
+  const isExporting =
+    activeModule === 'so'
+      ? soExporting
+      : activeModule === 'waste'
+        ? wasteExporting
+        : downloadExporting;
   const handlePrimaryDownload =
-    activeModule === 'so' ? handleDownloadSO : handleDownloadWaste;
+    activeModule === 'so'
+      ? handleDownloadSO
+      : activeModule === 'waste'
+        ? handleDownloadWaste
+        : handleDownloadSelectedTemplate;
   const downloadLabel =
-    activeModule === 'so' ? 'Unduh Excel' : 'Unduh Excel Waste';
+    activeModule === 'so'
+      ? 'Unduh Excel'
+      : activeModule === 'waste'
+        ? 'Unduh Excel Waste'
+        : downloadChoice === 'so_daily'
+          ? 'Download Template SO Daily'
+          : 'Download Template Salles';
 
   return (
     <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
@@ -428,20 +560,43 @@ export default function App() {
               </span>
             )}
           </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveModule('download')}
+            className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+              activeModule === 'download'
+                ? 'bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300'
+                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <FileDown className="w-4 h-4 shrink-0" />
+              <span>Download</span>
+            </span>
+          </button>
         </nav>
 
         {/* Sidebar Footer: Active File Summary + Theme Toggle */}
         <div className="p-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
           <div className="px-2 text-xs text-slate-500 dark:text-slate-400 space-y-1">
             <div className="font-medium text-slate-700 dark:text-slate-300">
-              {activeModule === 'so' ? 'Format Ekspor' : 'Template Waste'}
+              {activeModule === 'so'
+                ? 'Format Ekspor'
+                : activeModule === 'waste'
+                  ? 'Template Waste'
+                  : 'Template Kosong'}
             </div>
             <div className="font-mono text-[11px] truncate">
               {activeModule === 'so'
                 ? `SO_DAILY_${soDate.split('-').reverse().join('-')}.xlsm`
-                : wasteTemplate
-                  ? buildWasteFilename(wasteTemplate.name, wasteDate)
-                  : 'Memuat…'}
+                : activeModule === 'waste'
+                  ? wasteTemplate
+                    ? buildWasteFilename(wasteTemplate.name, wasteDate)
+                    : 'Memuat…'
+                  : downloadChoice === 'so_daily'
+                    ? `Template SO DAILY_${soDate.split('-').reverse().join('-')}.xlsm`
+                    : `TEMPLATE SO SALLES_${soDate.split('-').reverse().join('-')}.xlsm`}
             </div>
           </div>
 
@@ -469,17 +624,21 @@ export default function App() {
             <span>Operasional</span>
             <span aria-hidden="true">/</span>
             <span className="font-semibold text-slate-900 dark:text-slate-100">
-              {activeModule === 'so' ? 'Stok Opname Harian' : 'Waste'}
+              {activeModule === 'so'
+                ? 'Stok Opname Harian'
+                : activeModule === 'waste'
+                  ? 'Waste'
+                  : 'Download Template'}
             </span>
           </div>
 
           {/* Mobile Brand + Segmented Navigation */}
-          <div className="flex lg:hidden items-center justify-between w-full gap-3">
+          <div className="flex lg:hidden items-center justify-between w-full gap-2">
             <span className="font-display text-sm font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
               Stok Opname
             </span>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <div
                 role="tablist"
                 aria-label="Pilih modul"
@@ -490,7 +649,7 @@ export default function App() {
                   role="tab"
                   aria-selected={activeModule === 'so'}
                   onClick={() => setActiveModule('so')}
-                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                  className={`px-2 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                     activeModule === 'so'
                       ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400'
@@ -503,13 +662,26 @@ export default function App() {
                   role="tab"
                   aria-selected={activeModule === 'waste'}
                   onClick={() => setActiveModule('waste')}
-                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                  className={`px-2 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                     activeModule === 'waste'
                       ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
                   Waste
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeModule === 'download'}
+                  onClick={() => setActiveModule('download')}
+                  className={`px-2 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                    activeModule === 'download'
+                      ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Download
                 </button>
               </div>
 
@@ -588,7 +760,7 @@ export default function App() {
               onUpdateField={handleUpdateSOField}
               onClearAll={handleClearSO}
             />
-          ) : (
+          ) : activeModule === 'waste' ? (
             <WasteView
               wasteDate={wasteDate}
               onDateChange={setWasteDate}
@@ -601,11 +773,36 @@ export default function App() {
               onAddPhoto={handleAddWastePhoto}
               onRemovePhoto={handleRemoveWastePhoto}
             />
+          ) : (
+            <DownloadView
+              selectedChoice={downloadChoice}
+              onSelectChoice={(c) => {
+                setDownloadChoice(c);
+                setDownloadMsg(null);
+              }}
+              soDate={soDate}
+              onDateChange={setSoDate}
+              statusUrl={statusUrl}
+              onStatusUrlChange={handleStatusUrlChange}
+              embeddedSoTemplate={embeddedSoTemplate}
+              soTemplateLoading={soTplLoading}
+              soTemplateError={soTplError}
+              embeddedSalesTemplate={embeddedSalesTemplate}
+              salesTemplateLoading={salesTplLoading}
+              salesTemplateError={salesTplError}
+              exporting={downloadExporting}
+              message={downloadMsg}
+              onDownloadSelected={handleDownloadSelectedTemplate}
+            />
           )}
         </main>
 
         {/* Mobile Compact Bottom Download Bar (shown when ready to export) */}
-        {(activeModule === 'waste' ? !!wasteTemplate : !!template) && (
+        {(activeModule === 'waste'
+          ? !!wasteTemplate
+          : activeModule === 'so'
+            ? !!template
+            : downloadChoiceReady) && (
           <div className="lg:hidden fixed bottom-0 inset-x-0 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs border-t border-slate-200 dark:border-slate-800 px-4 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
             <div className="flex items-center gap-3">
               <button
