@@ -94,27 +94,34 @@ const SOTableRow = memo<ItemRowProps>(
     };
 
     const inputCls =
-      'w-full min-w-[78px] px-2.5 py-1.5 text-right font-mono tabular-nums text-[13px] rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/15 dark:focus:ring-teal-400/20 transition-colors';
+      'w-full min-w-[76px] px-2 py-1.5 text-right font-mono tabular-nums text-[13px] rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/15 dark:focus:ring-teal-400/20 transition-colors';
 
     return (
       <tr className="group border-b border-slate-100 dark:border-slate-800/80 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
-        <td className="py-2.5 pl-4 pr-3 align-middle min-w-[210px] max-w-[290px]">
+        <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800/80 py-2.5 pl-3 pr-2 align-middle text-center font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap w-11">
+          {it.no}
+        </td>
+        <td className="sticky left-11 z-10 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800/80 py-2.5 pl-2 pr-3 align-middle min-w-[200px] max-w-[260px] border-r border-slate-100 dark:border-slate-800">
           <div className="font-medium text-sm text-slate-900 dark:text-slate-100 leading-snug">
             {it.name}
           </div>
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            {it.code && <span className="font-mono">{it.code}</span>}
-            {it.code && it.unit && <span aria-hidden="true">·</span>}
-            {it.unit && <span>{it.unit}</span>}
-            {c.j.src && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-amber-700 dark:text-amber-400">
-                  sisa kemarin {c.j.src}
-                </span>
-              </>
-            )}
-          </div>
+          {c.j.src && (
+            <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
+              sisa kemarin {c.j.src}
+            </div>
+          )}
+        </td>
+        <td className="py-2.5 px-2.5 align-middle font-mono text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
+          {it.code || '–'}
+        </td>
+        <td className="py-2.5 px-2.5 align-middle text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
+          {it.category || '–'}
+        </td>
+        <td className="py-2.5 px-2.5 align-middle text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
+          {it.subCategory || '–'}
+        </td>
+        <td className="py-2.5 px-2.5 align-middle text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
+          {it.unit || '–'}
         </td>
         <td className="py-2 px-1.5 align-middle">
           <input
@@ -142,16 +149,20 @@ const SOTableRow = memo<ItemRowProps>(
             className={inputCls}
           />
         </td>
+        <td className="py-2.5 px-2.5 align-middle text-right font-mono tabular-nums text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+          {fmt(c.q)}
+        </td>
         <td className="py-2 px-1.5 align-middle">
           <input
             type="text"
             inputMode="decimal"
             enterKeyHint="done"
             autoComplete="off"
-            value={inputs.l || ''}
-            onChange={handleChange('l')}
+            placeholder={jPlaceholder}
+            value={inputs.j || ''}
+            onChange={handleChange('j')}
             onKeyDown={handleKeyDown}
-            aria-label={`Produk In belum ${it.name}`}
+            aria-label={`Sisa kemarin ${it.name}`}
             className={inputCls}
           />
         </td>
@@ -175,22 +186,18 @@ const SOTableRow = memo<ItemRowProps>(
             inputMode="decimal"
             enterKeyHint="done"
             autoComplete="off"
-            placeholder={jPlaceholder}
-            value={inputs.j || ''}
-            onChange={handleChange('j')}
+            value={inputs.l || ''}
+            onChange={handleChange('l')}
             onKeyDown={handleKeyDown}
-            aria-label={`Sisa kemarin ${it.name}`}
+            aria-label={`Produk In belum ${it.name}`}
             className={inputCls}
           />
         </td>
-        <td className="py-2.5 px-3 align-middle text-right font-mono tabular-nums text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-          {fmt(c.q)}
-        </td>
-        <td className="py-2.5 px-3 align-middle text-right font-mono tabular-nums text-sm text-slate-700 dark:text-slate-300 whitespace-nowrap">
+        <td className="py-2.5 px-2.5 align-middle text-right font-mono tabular-nums text-sm text-slate-700 dark:text-slate-300 whitespace-nowrap">
           {fmt(c.m)}
         </td>
         <td
-          className={`py-2.5 pl-3 pr-4 align-middle text-right font-mono tabular-nums text-sm font-semibold whitespace-nowrap ${
+          className={`py-2.5 pl-2.5 pr-4 align-middle text-right font-mono tabular-nums text-sm font-semibold whitespace-nowrap ${
             diffState === 'plus'
               ? 'text-emerald-700 dark:text-emerald-400'
               : diffState === 'minus'
@@ -243,12 +250,33 @@ const SOCard = memo<ItemRowProps>(
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug">
+              <span className="font-mono text-xs text-slate-400 dark:text-slate-500 mr-1.5">
+                #{it.no}
+              </span>
               {it.name}
             </h3>
             <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {it.code && <span className="font-mono">{it.code}</span>}
-              {it.code && it.unit && <span aria-hidden="true">·</span>}
-              {it.unit && <span>{it.unit}</span>}
+              {it.category && (
+                <>
+                  {it.code && <span aria-hidden="true">·</span>}
+                  <span>{it.category}</span>
+                </>
+              )}
+              {it.subCategory && it.subCategory !== it.category && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{it.subCategory}</span>
+                </>
+              )}
+              {it.unit && (
+                <>
+                  {(it.code || it.category) && <span aria-hidden="true">·</span>}
+                  <span className="font-medium text-slate-700 dark:text-slate-300">
+                    {it.unit}
+                  </span>
+                </>
+              )}
               {c.j.src && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -411,7 +439,13 @@ export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
     if (!template) return [];
     const q = norm(search);
     return template.items.filter((it) => {
-      if (q && !norm(it.name + ' ' + it.code).includes(q)) return false;
+      if (
+        q &&
+        !norm(
+          `${it.no} ${it.name} ${it.code} ${it.category} ${it.subCategory} ${it.unit}`
+        ).includes(q)
+      )
+        return false;
       if (filter === 'all') return true;
       const c = calcItem(it, soState, esbMatch.K);
       if (filter === 'filled') return c.has;
@@ -854,7 +888,7 @@ export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
                 ))}
               </div>
 
-              <div className="hidden lg:inline-flex items-center p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80">
+              <div className="inline-flex items-center p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80">
                 <button
                   type="button"
                   onClick={() => setDesktopView('table')}
@@ -939,21 +973,52 @@ export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
             </div>
           ) : (
             <>
-              {/* Desktop Spreadsheet Table */}
+              {/* Full 14-Column Spreadsheet Table */}
               {desktopView === 'table' && (
-                <div className="hidden lg:block rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
                   <table className="w-full border-collapse text-left">
                     <thead>
-                      <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/95 text-xs font-semibold text-slate-600 dark:text-slate-400">
-                        <th className="py-3 pl-4 pr-3">Nama Barang</th>
-                        <th className="py-3 px-2 text-right w-28">Gudang</th>
-                        <th className="py-3 px-2 text-right w-28">Station</th>
-                        <th className="py-3 px-2 text-right w-28">Produk In</th>
-                        <th className="py-3 px-2 text-right w-28">Penj. ESB</th>
-                        <th className="py-3 px-2 text-right w-28">Sisa Kmrn</th>
-                        <th className="py-3 px-3 text-right w-24">Opname</th>
-                        <th className="py-3 px-3 text-right w-24">Stok ESB</th>
-                        <th className="py-3 pl-3 pr-4 text-right w-24">Selisih</th>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-600 dark:text-slate-400">
+                        <th className="sticky left-0 z-20 bg-slate-50 dark:bg-slate-900 py-3 pl-3 pr-2 text-center w-11 whitespace-nowrap">
+                          No
+                        </th>
+                        <th className="sticky left-11 z-20 bg-slate-50 dark:bg-slate-900 py-3 pl-2 pr-3 min-w-[200px] border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                          Product Name
+                        </th>
+                        <th className="py-3 px-2.5 whitespace-nowrap">
+                          Product Code
+                        </th>
+                        <th className="py-3 px-2.5 whitespace-nowrap">
+                          Category
+                        </th>
+                        <th className="py-3 px-2.5 whitespace-nowrap">
+                          Sub Category
+                        </th>
+                        <th className="py-3 px-2.5 whitespace-nowrap">Unit</th>
+                        <th className="py-3 px-2 text-right w-24 whitespace-nowrap">
+                          Gudang
+                        </th>
+                        <th className="py-3 px-2 text-right w-24 whitespace-nowrap">
+                          Station
+                        </th>
+                        <th className="py-3 px-2.5 text-right w-24 whitespace-nowrap">
+                          Opname Qty
+                        </th>
+                        <th className="py-3 px-2 text-right w-24 whitespace-nowrap">
+                          Sisa Kemaren
+                        </th>
+                        <th className="py-3 px-2 text-right w-24 whitespace-nowrap">
+                          Penjualan ESB
+                        </th>
+                        <th className="py-3 px-2 text-right w-28 whitespace-nowrap">
+                          Produk In Belum
+                        </th>
+                        <th className="py-3 px-2.5 text-right w-24 whitespace-nowrap">
+                          Stok ESB
+                        </th>
+                        <th className="py-3 pl-2.5 pr-4 text-right w-24 whitespace-nowrap">
+                          Selisih
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
@@ -977,28 +1042,26 @@ export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
                 </div>
               )}
 
-              {/* Mobile Cards (always on < lg) & Desktop Card View when toggled */}
-              <div
-                className={`${
-                  desktopView === 'table' ? 'lg:hidden' : 'grid lg:grid-cols-2'
-                } space-y-3 lg:space-y-0 lg:gap-3.5`}
-              >
-                {filteredItems.map((it) => {
-                  const k = itemKey(it);
-                  return (
-                    <SOCard
-                      key={`${it.row}-${k}`}
-                      it={it}
-                      k={k}
-                      inputs={soState[k] || {}}
-                      esbAutoVal={esbMatch.K[k]}
-                      soState={soState}
-                      esbK={esbMatch.K}
-                      onUpdateField={onUpdateField}
-                    />
-                  );
-                })}
-              </div>
+              {/* Card View when selected */}
+              {desktopView === 'cards' && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                  {filteredItems.map((it) => {
+                    const k = itemKey(it);
+                    return (
+                      <SOCard
+                        key={`${it.row}-${k}`}
+                        it={it}
+                        k={k}
+                        inputs={soState[k] || {}}
+                        esbAutoVal={esbMatch.K[k]}
+                        soState={soState}
+                        esbK={esbMatch.K}
+                        onUpdateField={onUpdateField}
+                      />
+                    );
+                  })}
+                </div>
+              )}
             </>
           )}
         </>

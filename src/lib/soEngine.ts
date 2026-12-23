@@ -31,8 +31,11 @@ export interface SheetRef {
 
 export interface SOItem {
   row: number;
+  no: string;
   name: string;
   code: string;
+  category: string;
+  subCategory: string;
   unit: string;
   tj: number | null;
   ti: number | null;
@@ -354,9 +357,12 @@ export async function parseSOTemplateBuffer(
 
     items.push({
       row: +(rows[i].getAttribute('r') || '0'),
+      no: ct(m.A, sst).trim() || String(items.length + 1),
       name: nm.trim(),
-      code: ct(m.C, sst),
-      unit: ct(m.F, sst),
+      code: ct(m.C, sst).trim(),
+      category: ct(m.D, sst).trim(),
+      subCategory: ct(m.E, sst).trim(),
+      unit: ct(m.F, sst).trim(),
       tj: n('J'),
       ti: n('I'),
       g,
@@ -400,12 +406,60 @@ export async function loadEmbeddedSOTemplate(): Promise<SOTemplate> {
   return template;
 }
 
+const EXTRA_SALES_ITEMS: Array<{
+  no: number;
+  name: string;
+  code: string;
+  category: string;
+  subCategory: string;
+  unit: string;
+}> = [
+  {
+    no: 31,
+    name: 'Bungkus Dimsum / Sushi',
+    code: '',
+    category: '',
+    subCategory: '',
+    unit: 'Pcs',
+  },
+  {
+    no: 32,
+    name: 'Bungkus Mie / Rice Bowl',
+    code: 'WIP 002',
+    category: 'WIP',
+    subCategory: 'WIP',
+    unit: 'Pcs',
+  },
+];
+
 export async function loadEmbeddedSalesTemplate(): Promise<SOTemplate> {
   const bytes = Uint8Array.from(atob(SALES_TPL64), (ch) => ch.charCodeAt(0));
   const { template } = await parseSOTemplateBuffer(
     bytes.buffer,
     DEFAULT_SALES_TEMPLATE_FILENAME
   );
+  const existingNames = new Set(template.items.map((it) => norm(it.name)));
+  let nextRow =
+    template.items.reduce((mx, it) => Math.max(mx, it.row), 4) + 1;
+  for (const extra of EXTRA_SALES_ITEMS) {
+    if (existingNames.has(norm(extra.name))) continue;
+    template.items.push({
+      row: nextRow++,
+      no: String(extra.no),
+      name: extra.name,
+      code: extra.code,
+      category: extra.category,
+      subCategory: extra.subCategory,
+      unit: extra.unit,
+      tj: null,
+      ti: 0,
+      g: '',
+      gf: '',
+      h: '',
+      hf: '',
+      l: '',
+    });
+  }
   return template;
 }
 
@@ -1440,10 +1494,38 @@ export async function makeSalesTemplateFile(
   if (!mainFile) throw new Error('Worksheet utama tidak ditemukan.');
 
   const doc = pd(await mainFile.async('string'));
+  const sstFile = zip.file('xl/sharedStrings.xml');
+  const sstDoc = sstFile ? pd(await sstFile.async('string')) : null;
+  const sstList = sstDoc ? sstOf(sstDoc) : [];
+  let sstChanged = false;
+
+  const ensureSharedString = (text: string): number => {
+    const idx = sstList.indexOf(text);
+    if (idx >= 0) return idx;
+    const newIdx = sstList.length;
+    sstList.push(text);
+    if (sstDoc) {
+      const root = sstDoc.documentElement;
+      const si = sstDoc.createElementNS(NS, 'si');
+      const t = sstDoc.createElementNS(NS, 't');
+      t.textContent = text;
+      si.appendChild(t);
+      root.appendChild(si);
+      const prevCount = parseInt(root.getAttribute('count') || '0', 10);
+      root.setAttribute('count', String(prevCount + 1));
+      root.setAttribute('uniqueCount', String(sstList.length));
+      sstChanged = true;
+    }
+    return newIdx;
+  };
 
   // Rebuild every row to keep ONLY 4 columns: A (No), B (Product Name), C (Unit <- old F), D (Penjualan ESB <- old K)
+  const sheetData = doc.getElementsByTagNameNS(NS, 'sheetData')[0];
   const allRows = Array.from(doc.getElementsByTagNameNS(NS, 'row'));
   let maxRow = 4;
+  let lastDataRowEl: Element | null = null;
+  const existingNames = new Set<string>();
+
   for (const row of allRows) {
     const rNum = parseInt(row.getAttribute('r') || '0', 10);
     if (!rNum) continue;
@@ -1475,6 +1557,8 @@ export async function makeSalesTemplateFile(
         nextCells.push(cell);
       }
     } else {
+      const nameTxt = norm(ct(m.B, sstList));
+      if (nameTxt) existingNames.add(nameTxt);
       const mapping: [string, Element | undefined, boolean][] = [
         ['A', m.A, false],
         ['B', m.B, false],
@@ -1492,11 +1576,84 @@ export async function makeSalesTemplateFile(
         }
         nextCells.push(cell);
       }
+      lastDataRowEl = row;
     }
 
     while (row.firstChild) row.removeChild(row.firstChild);
     row.setAttribute('spans', '1:4');
     for (const c of nextCells) row.appendChild(c);
+  }
+
+  // Append items #31 & #32 if not already present so Template Salles includes all 32 items
+  if (sheetData && lastDataRowEl) {
+    const sampleCells = cellMap(lastDataRowEl);
+    const styA = sampleCells.A?.getAttribute('s') || '12';
+    const styB = sampleCells.B?.getAttribute('s') || '13';
+    const styC = sampleCells.C?.getAttribute('s') || '12';
+    const styD = sampleCells.D?.getAttribute('s') || '17';
+
+    for (const extra of EXTRA_SALES_ITEMS) {
+      if (existingNames.has(norm(extra.name))) continue;
+      maxRow += 1;
+      const newRow = lastDataRowEl.cloneNode(false) as Element;
+      newRow.setAttribute('r', String(maxRow));
+      newRow.setAttribute('spans', '1:4');
+
+      const cA = doc.createElementNS(NS, 'c');
+      cA.setAttribute('r', 'A' + maxRow);
+      cA.setAttribute('s', styA);
+      const vA = doc.createElementNS(NS, 'v');
+      vA.textContent = String(extra.no);
+      cA.appendChild(vA);
+
+      const cB = doc.createElementNS(NS, 'c');
+      cB.setAttribute('r', 'B' + maxRow);
+      cB.setAttribute('s', styB);
+      if (sstDoc) {
+        cB.setAttribute('t', 's');
+        const vB = doc.createElementNS(NS, 'v');
+        vB.textContent = String(ensureSharedString(extra.name));
+        cB.appendChild(vB);
+      } else {
+        cB.setAttribute('t', 'inlineStr');
+        const isB = doc.createElementNS(NS, 'is');
+        const tB = doc.createElementNS(NS, 't');
+        tB.textContent = extra.name;
+        isB.appendChild(tB);
+        cB.appendChild(isB);
+      }
+
+      const cC = doc.createElementNS(NS, 'c');
+      cC.setAttribute('r', 'C' + maxRow);
+      cC.setAttribute('s', styC);
+      if (sstDoc) {
+        cC.setAttribute('t', 's');
+        const vC = doc.createElementNS(NS, 'v');
+        vC.textContent = String(ensureSharedString(extra.unit));
+        cC.appendChild(vC);
+      } else {
+        cC.setAttribute('t', 'inlineStr');
+        const isC = doc.createElementNS(NS, 'is');
+        const tC = doc.createElementNS(NS, 't');
+        tC.textContent = extra.unit;
+        isC.appendChild(tC);
+        cC.appendChild(isC);
+      }
+
+      const cD = doc.createElementNS(NS, 'c');
+      cD.setAttribute('r', 'D' + maxRow);
+      cD.setAttribute('s', styD);
+
+      newRow.appendChild(cA);
+      newRow.appendChild(cB);
+      newRow.appendChild(cC);
+      newRow.appendChild(cD);
+      sheetData.appendChild(newRow);
+    }
+  }
+
+  if (sstDoc && sstChanged) {
+    zf('xl/sharedStrings.xml', new XMLSerializer().serializeToString(sstDoc));
   }
 
   // Update dimension

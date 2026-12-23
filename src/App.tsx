@@ -155,6 +155,12 @@ export default function App() {
         if (!active) return;
         setEmbeddedSoTemplate(tpl);
         setSoTplError(null);
+        setTemplate((prev) => prev ?? tpl);
+        setTemplateStatus((prev) =>
+          prev === 'Belum ada file.'
+            ? `${tpl.name} — ${tpl.items.length} barang (bawaan)`
+            : prev
+        );
       })
       .catch((err) => {
         if (!active) return;

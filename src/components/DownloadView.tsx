@@ -264,8 +264,8 @@ export const DownloadView: React.FC<DownloadViewProps> = ({
             </dt>
             <dd className="text-slate-900 dark:text-slate-100 text-right">
               {selectedChoice === 'so_daily'
-                ? '2 sheet (HITUNG-HITUNGAN DARI ESB & REPORT) · Rumus utuh · Semua kolom isian kosong'
-                : '4 kolom (No, Product Name, Unit, Penjualan ESB) · 30 barang · Siap salin dari ESB'}
+                ? `2 sheet (HITUNG-HITUNGAN DARI ESB & REPORT) · ${embeddedSoTemplate ? embeddedSoTemplate.items.length : 32} barang · Rumus utuh · Semua kolom isian kosong`
+                : `4 kolom (No, Product Name, Unit, Penjualan ESB) · ${embeddedSalesTemplate ? embeddedSalesTemplate.items.length : 32} barang · Siap salin dari ESB`}
             </dd>
           </div>
           <div className="pt-3 flex items-start justify-between gap-4">
