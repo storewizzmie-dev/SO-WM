@@ -650,26 +650,62 @@ export function matchESB(
   return { K, fuzzy, missing };
 }
 
+export function formatStationValue(v: number): string {
+  return String(v).replace('.', ',');
+}
+
 export function stVal(raw: unknown, unit: string): number | null {
   const dec = /^(KG|L)$/.test(nu(unit));
   const R = (x: number) => Math.trunc(+(x * 100).toFixed(6)) / 100;
 
   if (typeof raw === 'number') return dec ? R(raw) : raw;
   const s = String(raw == null ? '' : raw).trim();
-  if (!s || /^[-–—\s]+$/.test(s)) return null;
+  if (!s || /^\(?[-–—\s]*\)?$/.test(s)) return null;
 
   const one = (t: string): number | null => {
-    const m = String(t).match(/\d[\d.,]*/);
+    const token = String(t).trim();
+    const m = token.match(/\d[\d.,]*/);
     if (!m) return null;
     let x = m[0].replace(/[.,]+$/, '');
+    const rest = token.slice((m.index || 0) + m[0].length).trim();
+
     if (dec) {
-      x =
-        x.includes('.') && x.includes(',')
-          ? x.replace(/\./g, '').replace(',', '.')
-          : x.replace(',', '.');
+      const explicitKgL = /^(kg|kilo|kilogram|l|ltr|liter)\b/i.test(rest);
+      const explicitGramMl = /^(g|gr|gram|ml)\b/i.test(rest);
+
+      if (x.includes('.') && x.includes(',')) {
+        const normalized =
+          x.lastIndexOf(',') > x.lastIndexOf('.')
+            ? x.replace(/\./g, '').replace(',', '.')
+            : x.replace(/,/g, '');
+        const v = parseFloat(normalized);
+        if (Number.isNaN(v)) return null;
+        return R(explicitGramMl ? v / 1000 : v);
+      }
+
+      if (x.includes(',')) {
+        const v = parseFloat(x.replace(',', '.'));
+        if (Number.isNaN(v)) return null;
+        return R(explicitGramMl ? v / 1000 : v);
+      }
+
+      if (/^\d{1,3}(\.\d{3})+$/.test(x)) {
+        const v = parseFloat(x.replace(/\./g, ''));
+        if (Number.isNaN(v)) return null;
+        return R(v / 1000);
+      }
+
+      if (x.includes('.')) {
+        const v = parseFloat(x);
+        if (Number.isNaN(v)) return null;
+        return R(explicitGramMl ? v / 1000 : v);
+      }
+
       const v = parseFloat(x);
-      return Number.isNaN(v) ? null : R(v);
+      if (Number.isNaN(v)) return null;
+      return R(explicitKgL ? v : v / 1000);
     }
+
     x = /^\d{1,3}([.,]\d{3})+$/.test(x)
       ? x.replace(/[.,]/g, '')
       : x.replace(',', '.');
@@ -759,7 +795,7 @@ export async function parseStationFile(
     for (const it of template.items.filter((x) => norm(x.name) === m)) {
       const v = stVal(r[si], it.unit);
       if (v == null) continue;
-      updates[itemKey(it)] = String(v);
+      updates[itemKey(it)] = formatStationValue(v);
       any = true;
     }
     if (any) filled++;
@@ -775,7 +811,28 @@ export function parseStationText(
 ): StationImportResult {
   const names = Array.from(new Set(template.items.map((it) => norm(it.name))));
   const re =
-    /^(.*?)\s+((?:[-–—]|\d[\d.,]*(?:\s*[+=]\s*\d[\d.,]*)*(?:\s*[A-Za-z]+)?))\s*$/;
+    /^(.*?)\s+((?:\(?[-–—]+\)?|\d[\d.,]*(?:\s*[+=]\s*\d[\d.,]*)*(?:\s*[A-Za-z]+)?))\s*$/;
+
+  const resolveItemName = (
+    rawName: string
+  ): { match: string | null; isFuzzy: boolean } => {
+    const n = norm(rawName);
+    if (!n) return { match: null, isFuzzy: false };
+    if (names.includes(n)) return { match: n, isFuzzy: false };
+    let best: string | null = null;
+    let bestScore = 0;
+    for (const x of names) {
+      const s = dice(n, x);
+      if (s > bestScore) {
+        bestScore = s;
+        best = x;
+      }
+    }
+    if (bestScore >= 0.85 && best) {
+      return { match: best, isFuzzy: true };
+    }
+    return { match: null, isFuzzy: false };
+  };
 
   let filled = 0;
   let skipped = 0;
@@ -786,38 +843,54 @@ export function parseStationText(
   for (const ln of text.split(/\r?\n/)) {
     const t = ln.trim();
     if (!t) continue;
-    const m = re.exec(t);
-    if (!m) {
-      notFound.push(t);
-      continue;
-    }
-    const n = norm(m[1]);
-    let g: string | null = names.includes(n) ? n : null;
-    if (!g) {
-      let best: string | null = null;
-      let bestScore = 0;
-      for (const x of names) {
-        const s = dice(n, x);
-        if (s > bestScore) {
-          bestScore = s;
-          best = x;
-        }
-      }
-      if (bestScore >= 0.85 && best) {
-        g = best;
-        fuzzy.push([m[1], best]);
+
+    const cleaned = t.replace(/^\d+\s*[.)](?:\s+|(?=[A-Za-z]))/, '').trim();
+
+    let rawName = '';
+    let rawVal = '';
+    let matched: string | null = null;
+    let isFuzzy = false;
+
+    const eqIdx = cleaned.indexOf('=');
+    if (eqIdx > 0) {
+      const left = cleaned.slice(0, eqIdx).trim();
+      const right = cleaned.slice(eqIdx + 1).trim();
+      const res = resolveItemName(left);
+      if (res.match) {
+        rawName = left;
+        rawVal = right;
+        matched = res.match;
+        isFuzzy = res.isFuzzy;
       }
     }
-    if (!g) {
+
+    if (!matched) {
+      const m = re.exec(cleaned);
+      if (!m) {
+        notFound.push(t);
+        continue;
+      }
+      rawName = m[1];
+      rawVal = m[2];
+      const res = resolveItemName(rawName);
+      matched = res.match;
+      isFuzzy = res.isFuzzy;
+    }
+
+    if (!matched) {
       notFound.push(t);
       continue;
     }
 
+    if (isFuzzy) {
+      fuzzy.push([rawName, matched]);
+    }
+
     let any = false;
-    for (const it of template.items.filter((x) => norm(x.name) === g)) {
-      const v = stVal(m[2], it.unit);
+    for (const it of template.items.filter((x) => norm(x.name) === matched)) {
+      const v = stVal(rawVal, it.unit);
       if (v == null) continue;
-      updates[itemKey(it)] = String(v);
+      updates[itemKey(it)] = formatStationValue(v);
       any = true;
     }
     if (any) filled++;

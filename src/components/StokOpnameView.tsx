@@ -634,7 +634,7 @@ export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
                   rows={6}
                   value={pasteText}
                   onChange={(e) => setPasteText(e.target.value)}
-                  placeholder="Nama barang 20.100"
+                  placeholder={`Contoh:\n1. Beras = 21060\n27. WIP - Sambal Horeg = 1480`}
                   className="w-full mt-2 p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-900 dark:text-slate-100 font-mono text-xs leading-relaxed placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/15"
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2">
