@@ -72,7 +72,7 @@ export const DownloadView: React.FC<DownloadViewProps> = ({
             <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
               Pilih template yang ingin diunduh. Kedua template langsung
               tersedia tanpa perlu unggah file, lengkap dengan rumus utuh,
-              tombol SALIN, VBA 3 pintu, masa berlaku, dan kunci proteksi.
+              tombol SALIN, VBA 3 pintu, dan cek masa berlaku.
             </p>
           </div>
           <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 sm:w-52 shrink-0">
@@ -142,7 +142,7 @@ export const DownloadView: React.FC<DownloadViewProps> = ({
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
                     Template kosong 2 sheet (ESB &amp; Report), rumus utuh,
-                    tombol SALIN + VBA 3 pintu + masa berlaku + kunci unviewable.
+                    tombol SALIN + VBA 3 pintu + masa berlaku.
                   </p>
                 </div>
               </div>
@@ -208,7 +208,7 @@ export const DownloadView: React.FC<DownloadViewProps> = ({
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
                     Template 4 kolom (No, Nama Barang, Unit, Penjualan ESB),
-                    tombol SALIN + VBA 3 pintu + masa berlaku + kunci unviewable.
+                    tombol SALIN + VBA 3 pintu + masa berlaku.
                   </p>
                 </div>
               </div>
@@ -274,7 +274,7 @@ export const DownloadView: React.FC<DownloadViewProps> = ({
               <span>Makro &amp; Proteksi</span>
             </dt>
             <dd className="text-slate-900 dark:text-slate-100 text-right">
-              Tombol SALIN · VBA 3 Pintu + Masa Berlaku · Kunci Unviewable
+              Tombol SALIN · VBA 3 Pintu + Masa Berlaku
             </dd>
           </div>
         </dl>

@@ -1063,60 +1063,6 @@ function balanceCfbDirectory(cfb: CFBContainerLike): void {
   }
 }
 
-function ovbaEncryptState(
-  data: number[],
-  projKey: number,
-  seed: number
-): string {
-  const versionEnc = seed ^ 2;
-  const projKeyEnc = seed ^ projKey;
-  const out = [seed, versionEnc, projKeyEnc];
-  let u1 = projKey;
-  let e1 = projKeyEnc;
-  let e2 = versionEnc;
-
-  const pushByte = (b: number) => {
-    const enc = b ^ ((e2 + u1) & 0xff);
-    out.push(enc);
-    e2 = e1;
-    e1 = enc;
-    u1 = b;
-  };
-
-  const ignoredLen = (seed & 6) / 2;
-  for (let i = 0; i < ignoredLen; i++) pushByte(0);
-  const len = data.length;
-  pushByte(len & 0xff);
-  pushByte((len >> 8) & 0xff);
-  pushByte((len >> 16) & 0xff);
-  pushByte((len >> 24) & 0xff);
-  for (const b of data) pushByte(b);
-
-  return out
-    .map((x) => x.toString(16).toUpperCase().padStart(2, '0'))
-    .join('');
-}
-
-function lockProjectUnviewable(projText: string): string {
-  const idMatch = /ID="([^"]+)"/.exec(projText);
-  if (!idMatch) return projText;
-  const idStr = idMatch[1];
-  let projKey = 0;
-  for (let i = 0; i < idStr.length; i++) {
-    projKey = (projKey + idStr.charCodeAt(i)) & 0xff;
-  }
-
-  // MS-OVBA 2.3.1.15-17: fHostProtected (0x02) | fVBEProtected (0x04), empty DPB, GC=0x00 (not visible)
-  const cmg = ovbaEncryptState([0x06, 0x00, 0x00, 0x00], projKey, 0x11);
-  const dpb = ovbaEncryptState([0x00], projKey, 0x98);
-  const gc = ovbaEncryptState([0x00], projKey, 0x29);
-
-  return projText
-    .replace(/^CMG="[^"]*"/m, `CMG="${cmg}"`)
-    .replace(/^DPB="[^"]*"/m, `DPB="${dpb}"`)
-    .replace(/^GC="[^"]*"/m, `GC="${gc}"`)
-    .replace(/^(Module1|Sheet2)=.*$/gm, '$1=0, 0, 0, 0, C');
-}
 
 const vbaCache: Record<string, Uint8Array> = {};
 
@@ -1194,20 +1140,7 @@ export function buildVba(
     dirE.content = dc;
     dirE.size = dc.length;
 
-    // Lock VBA project as unviewable in Excel VBE (MS-OVBA CMG/DPB/GC)
-    const projE = fnd('/PROJECT');
-    const projBytes = new Uint8Array(projE.content!);
-    const projStr = Array.from(projBytes, (b) => String.fromCharCode(b)).join(
-      ''
-    );
-    const lockedProj = lockProjectUnviewable(projStr);
-    const lockedBytes = Uint8Array.from(
-      lockedProj,
-      (ch) => ch.charCodeAt(0) & 255
-    );
-    projE.content = lockedBytes;
-    projE.size = lockedBytes.length;
-
+    // Keep original Excel /PROJECT header intact so Excel compiles Module1 reliably on open
     // Remove stale compiled p-code cache streams (__SRP_*) so Excel recompiles cleanly without VBE7 crashes
     const srpPaths = cfb.FullPaths.filter((p) => /\/VBA\/__SRP_\d+$/.test(p));
     for (const p of srpPaths) {
@@ -1398,12 +1331,17 @@ export async function makeSOFile(
   });
 
   await rd('xl/_rels/workbook.xml.rels', (s) => {
-    s = s.replace(/<Relationship [^>]*calcChain[^>]*\/>/g, '');
+    s = s
+      .replace(/<Relationship [^>]*calcChain[^>]*\/>/g, '')
+      .replace(
+        'http://schemas.openxmlformats.org/office/2006/relationships/vbaProject',
+        'http://schemas.microsoft.com/office/2006/relationships/vbaProject'
+      );
     return /vbaProject/.test(s)
       ? s
       : s.replace(
           '</Relationships>',
-          '<Relationship Id="rIdVba" Type="http://schemas.openxmlformats.org/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>'
+          '<Relationship Id="rIdVba" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>'
         );
   });
 
@@ -1427,7 +1365,7 @@ export async function makeSOFile(
   const rp = mp.replace('worksheets/', 'worksheets/_rels/') + '.rels';
   const rf = zip.file(rp);
   const rx = rf ? await rf.async('string') : '';
-  const dm = /Target="\.\.\/drawings\/([^"]+)"/.exec(rx);
+  const dm = /Target="(?:\.\.|\/xl)\/drawings\/([^"]+)"/.exec(rx);
 
   if (dm) {
     zf('xl/drawings/' + dm[1], DRAW);
@@ -1443,17 +1381,25 @@ export async function makeSOFile(
         '<Relationship Id="rIdSalin" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawingSalin.xml"/></Relationships>'
       )
     );
-    await rd(mp, (s) =>
-      s.replace(
-        /<tableParts|<extLst|<\/worksheet>/,
+    await rd(mp, (s) => {
+      if (!/xmlns:r=/.test(s)) {
+        s = s.replace(
+          /<worksheet\b/,
+          '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        );
+      }
+      return s.replace(
+        /<legacyDrawing|<picture|<oleObjects|<controls|<tableParts|<extLst|<\/worksheet>/,
         (m) => '<drawing r:id="rIdSalin"/>' + m
-      )
-    );
+      );
+    });
     await rd('[Content_Types].xml', (s) =>
-      s.replace(
-        '</Types>',
-        '<Override PartName="/xl/drawings/drawingSalin.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>'
-      )
+      /drawingSalin\.xml/.test(s)
+        ? s
+        : s.replace(
+            '</Types>',
+            '<Override PartName="/xl/drawings/drawingSalin.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>'
+          )
     );
   }
 
@@ -1472,14 +1418,14 @@ export async function makeBlankTemplateFile(
 }
 
 const DRAW_SALES = DRAW.replace(
-  '<xdr:from><xdr:col>15</xdr:col><xdr:colOff>49496</xdr:colOff>',
-  '<xdr:from><xdr:col>4</xdr:col><xdr:colOff>114300</xdr:colOff>'
+  '<xdr:from><xdr:col>15</xdr:col><xdr:colOff>49496</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>314968</xdr:rowOff></xdr:from>',
+  '<xdr:from><xdr:col>4</xdr:col><xdr:colOff>114300</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>55000</xdr:rowOff></xdr:from>'
 )
   .replace(
-    '<xdr:to><xdr:col>16</xdr:col><xdr:colOff>174512</xdr:colOff>',
-    '<xdr:to><xdr:col>5</xdr:col><xdr:colOff>114300</xdr:colOff>'
+    '<xdr:to><xdr:col>16</xdr:col><xdr:colOff>174512</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>117821</xdr:rowOff></xdr:to>',
+    '<xdr:to><xdr:col>5</xdr:col><xdr:colOff>114300</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>410677</xdr:rowOff></xdr:to>'
   )
-  .replace('<a:off x="13937320"', '<a:off x="4800000"');
+  .replace('<a:off x="13937320" y="314968"/>', '<a:off x="4800000" y="55000"/>');
 
 export async function makeSalesTemplateFile(
   template: SOTemplate,
@@ -1519,138 +1465,151 @@ export async function makeSalesTemplateFile(
     return newIdx;
   };
 
-  // Rebuild every row to keep ONLY 4 columns: A (No), B (Product Name), C (Unit <- old F), D (Penjualan ESB <- old K)
+  // Rebuild sheetData cleanly:
+  // - Drop giant merged "STOCK OPNAME" title banner rows above the header
+  // - Drop empty trailing rows (e.g. rows 35..1001)
+  // - Row 1 = Header (No, Product Name, Unit, Penjualan ESB)
+  // - Rows 2..33 = All 32 items (including #31 Bungkus Dimsum / Sushi & #32 Bungkus Mie / Rice Bowl)
   const sheetData = doc.getElementsByTagNameNS(NS, 'sheetData')[0];
   const allRows = Array.from(doc.getElementsByTagNameNS(NS, 'row'));
-  let maxRow = 4;
-  let lastDataRowEl: Element | null = null;
+  const headerIdx = allRows.findIndex(
+    (r) => norm(ct(cellMap(r).B, sstList)) === 'PRODUCT NAME'
+  );
+  if (headerIdx < 0 || !sheetData) {
+    throw new Error('Baris judul "Product Name" tidak ditemukan.');
+  }
+
+  const rebuiltRows: Element[] = [];
   const existingNames = new Set<string>();
+  let sampleDataRowEl: Element | null = null;
+  let styA = '12';
+  let styB = '13';
+  let styC = '12';
+  let styD = '17';
 
-  for (const row of allRows) {
-    const rNum = parseInt(row.getAttribute('r') || '0', 10);
-    if (!rNum) continue;
-    if (rNum > maxRow) maxRow = rNum;
-    const m = cellMap(row);
+  // Row 1: Header
+  const srcHeader = allRows[headerIdx];
+  const hm = cellMap(srcHeader);
+  const newHeader = srcHeader.cloneNode(false) as Element;
+  newHeader.setAttribute('r', '1');
+  newHeader.setAttribute('spans', '1:4');
+  for (const [col, srcCell] of [
+    ['A', hm.A],
+    ['B', hm.B],
+    ['C', hm.F],
+    ['D', hm.K],
+  ] as [string, Element | undefined][]) {
+    if (!srcCell) continue;
+    const cell = srcCell.cloneNode(true) as Element;
+    cell.setAttribute('r', col + '1');
+    newHeader.appendChild(cell);
+  }
+  rebuiltRows.push(newHeader);
 
-    const nextCells: Element[] = [];
-    if (rNum >= 1 && rNum <= 3) {
-      for (const col of ['A', 'B', 'C', 'D']) {
-        const srcCell =
-          rNum === 3 && col === 'D' ? m.O || m.D : m[col];
-        const cell = srcCell
-          ? (srcCell.cloneNode(true) as Element)
-          : doc.createElementNS(NS, 'c');
-        cell.setAttribute('r', col + rNum);
-        nextCells.push(cell);
+  // Rows 2..N: Non-empty data rows from template
+  let outRowNum = 1;
+  for (let i = headerIdx + 1; i < allRows.length; i++) {
+    const srcRow = allRows[i];
+    const m = cellMap(srcRow);
+    const nameTxt = norm(ct(m.B, sstList));
+    if (!nameTxt) continue;
+    existingNames.add(nameTxt);
+
+    outRowNum += 1;
+    const newRow = srcRow.cloneNode(false) as Element;
+    newRow.setAttribute('r', String(outRowNum));
+    newRow.setAttribute('spans', '1:4');
+
+    const mapping: [string, Element | undefined, boolean][] = [
+      ['A', m.A, false],
+      ['B', m.B, false],
+      ['C', m.F, false],
+      ['D', m.K, true],
+    ];
+    for (const [col, srcCell, clearValue] of mapping) {
+      const cell = srcCell
+        ? (srcCell.cloneNode(true) as Element)
+        : doc.createElementNS(NS, 'c');
+      cell.setAttribute('r', col + outRowNum);
+      if (clearValue) {
+        while (cell.firstChild) cell.removeChild(cell.firstChild);
+        cell.removeAttribute('t');
       }
-    } else if (rNum === 4) {
-      const mapping: [string, Element | undefined][] = [
-        ['A', m.A],
-        ['B', m.B],
-        ['C', m.F],
-        ['D', m.K],
-      ];
-      for (const [col, srcCell] of mapping) {
-        if (!srcCell) continue;
-        const cell = srcCell.cloneNode(true) as Element;
-        cell.setAttribute('r', col + rNum);
-        nextCells.push(cell);
-      }
+      newRow.appendChild(cell);
+    }
+
+    sampleDataRowEl = newRow;
+    styA = m.A?.getAttribute('s') || styA;
+    styB = m.B?.getAttribute('s') || styB;
+    styC = m.F?.getAttribute('s') || styC;
+    styD = m.K?.getAttribute('s') || styD;
+    rebuiltRows.push(newRow);
+  }
+
+  // Append items #31 & #32 right after row 31 -> rows 32 & 33
+  for (const extra of EXTRA_SALES_ITEMS) {
+    if (existingNames.has(norm(extra.name))) continue;
+    outRowNum += 1;
+    const newRow = sampleDataRowEl
+      ? (sampleDataRowEl.cloneNode(false) as Element)
+      : doc.createElementNS(NS, 'row');
+    newRow.setAttribute('r', String(outRowNum));
+    newRow.setAttribute('spans', '1:4');
+
+    const cA = doc.createElementNS(NS, 'c');
+    cA.setAttribute('r', 'A' + outRowNum);
+    cA.setAttribute('s', styA);
+    const vA = doc.createElementNS(NS, 'v');
+    vA.textContent = String(extra.no);
+    cA.appendChild(vA);
+
+    const cB = doc.createElementNS(NS, 'c');
+    cB.setAttribute('r', 'B' + outRowNum);
+    cB.setAttribute('s', styB);
+    if (sstDoc) {
+      cB.setAttribute('t', 's');
+      const vB = doc.createElementNS(NS, 'v');
+      vB.textContent = String(ensureSharedString(extra.name));
+      cB.appendChild(vB);
     } else {
-      const nameTxt = norm(ct(m.B, sstList));
-      if (nameTxt) existingNames.add(nameTxt);
-      const mapping: [string, Element | undefined, boolean][] = [
-        ['A', m.A, false],
-        ['B', m.B, false],
-        ['C', m.F, false],
-        ['D', m.K, true],
-      ];
-      for (const [col, srcCell, clearValue] of mapping) {
-        const cell = srcCell
-          ? (srcCell.cloneNode(true) as Element)
-          : doc.createElementNS(NS, 'c');
-        cell.setAttribute('r', col + rNum);
-        if (clearValue) {
-          while (cell.firstChild) cell.removeChild(cell.firstChild);
-          cell.removeAttribute('t');
-        }
-        nextCells.push(cell);
-      }
-      lastDataRowEl = row;
+      cB.setAttribute('t', 'inlineStr');
+      const isB = doc.createElementNS(NS, 'is');
+      const tB = doc.createElementNS(NS, 't');
+      tB.textContent = extra.name;
+      isB.appendChild(tB);
+      cB.appendChild(isB);
     }
 
-    while (row.firstChild) row.removeChild(row.firstChild);
-    row.setAttribute('spans', '1:4');
-    for (const c of nextCells) row.appendChild(c);
-  }
-
-  // Append items #31 & #32 if not already present so Template Salles includes all 32 items
-  if (sheetData && lastDataRowEl) {
-    const sampleCells = cellMap(lastDataRowEl);
-    const styA = sampleCells.A?.getAttribute('s') || '12';
-    const styB = sampleCells.B?.getAttribute('s') || '13';
-    const styC = sampleCells.C?.getAttribute('s') || '12';
-    const styD = sampleCells.D?.getAttribute('s') || '17';
-
-    for (const extra of EXTRA_SALES_ITEMS) {
-      if (existingNames.has(norm(extra.name))) continue;
-      maxRow += 1;
-      const newRow = lastDataRowEl.cloneNode(false) as Element;
-      newRow.setAttribute('r', String(maxRow));
-      newRow.setAttribute('spans', '1:4');
-
-      const cA = doc.createElementNS(NS, 'c');
-      cA.setAttribute('r', 'A' + maxRow);
-      cA.setAttribute('s', styA);
-      const vA = doc.createElementNS(NS, 'v');
-      vA.textContent = String(extra.no);
-      cA.appendChild(vA);
-
-      const cB = doc.createElementNS(NS, 'c');
-      cB.setAttribute('r', 'B' + maxRow);
-      cB.setAttribute('s', styB);
-      if (sstDoc) {
-        cB.setAttribute('t', 's');
-        const vB = doc.createElementNS(NS, 'v');
-        vB.textContent = String(ensureSharedString(extra.name));
-        cB.appendChild(vB);
-      } else {
-        cB.setAttribute('t', 'inlineStr');
-        const isB = doc.createElementNS(NS, 'is');
-        const tB = doc.createElementNS(NS, 't');
-        tB.textContent = extra.name;
-        isB.appendChild(tB);
-        cB.appendChild(isB);
-      }
-
-      const cC = doc.createElementNS(NS, 'c');
-      cC.setAttribute('r', 'C' + maxRow);
-      cC.setAttribute('s', styC);
-      if (sstDoc) {
-        cC.setAttribute('t', 's');
-        const vC = doc.createElementNS(NS, 'v');
-        vC.textContent = String(ensureSharedString(extra.unit));
-        cC.appendChild(vC);
-      } else {
-        cC.setAttribute('t', 'inlineStr');
-        const isC = doc.createElementNS(NS, 'is');
-        const tC = doc.createElementNS(NS, 't');
-        tC.textContent = extra.unit;
-        isC.appendChild(tC);
-        cC.appendChild(isC);
-      }
-
-      const cD = doc.createElementNS(NS, 'c');
-      cD.setAttribute('r', 'D' + maxRow);
-      cD.setAttribute('s', styD);
-
-      newRow.appendChild(cA);
-      newRow.appendChild(cB);
-      newRow.appendChild(cC);
-      newRow.appendChild(cD);
-      sheetData.appendChild(newRow);
+    const cC = doc.createElementNS(NS, 'c');
+    cC.setAttribute('r', 'C' + outRowNum);
+    cC.setAttribute('s', styC);
+    if (sstDoc) {
+      cC.setAttribute('t', 's');
+      const vC = doc.createElementNS(NS, 'v');
+      vC.textContent = String(ensureSharedString(extra.unit));
+      cC.appendChild(vC);
+    } else {
+      cC.setAttribute('t', 'inlineStr');
+      const isC = doc.createElementNS(NS, 'is');
+      const tC = doc.createElementNS(NS, 't');
+      tC.textContent = extra.unit;
+      isC.appendChild(tC);
+      cC.appendChild(isC);
     }
+
+    const cD = doc.createElementNS(NS, 'c');
+    cD.setAttribute('r', 'D' + outRowNum);
+    cD.setAttribute('s', styD);
+
+    newRow.appendChild(cA);
+    newRow.appendChild(cB);
+    newRow.appendChild(cC);
+    newRow.appendChild(cD);
+    rebuiltRows.push(newRow);
   }
+
+  while (sheetData.firstChild) sheetData.removeChild(sheetData.firstChild);
+  for (const r of rebuiltRows) sheetData.appendChild(r);
 
   if (sstDoc && sstChanged) {
     zf('xl/sharedStrings.xml', new XMLSerializer().serializeToString(sstDoc));
@@ -1658,13 +1617,13 @@ export async function makeSalesTemplateFile(
 
   // Update dimension
   const dim = doc.getElementsByTagNameNS(NS, 'dimension')[0];
-  if (dim) dim.setAttribute('ref', `A1:F${maxRow}`);
+  if (dim) dim.setAttribute('ref', `A1:F${outRowNum}`);
 
   // Update selection
   const sel = doc.getElementsByTagNameNS(NS, 'selection')[0];
   if (sel) {
-    sel.setAttribute('activeCell', 'D5');
-    sel.setAttribute('sqref', 'D5');
+    sel.setAttribute('activeCell', 'D2');
+    sel.setAttribute('sqref', 'D2');
   }
 
   // Update cols to clean unhidden 4-column layout
@@ -1698,14 +1657,10 @@ export async function makeSalesTemplateFile(
     }
   }
 
-  // Update merged title banner A1:O3 -> A1:D3
+  // Remove merged "STOCK OPNAME" title banner completely
   const mergeCells = doc.getElementsByTagNameNS(NS, 'mergeCells')[0];
-  if (mergeCells) {
-    while (mergeCells.firstChild) mergeCells.removeChild(mergeCells.firstChild);
-    mergeCells.setAttribute('count', '1');
-    const mc = doc.createElementNS(NS, 'mergeCell');
-    mc.setAttribute('ref', 'A1:D3');
-    mergeCells.appendChild(mc);
+  if (mergeCells && mergeCells.parentNode) {
+    mergeCells.parentNode.removeChild(mergeCells);
   }
 
   zf(template.main, new XMLSerializer().serializeToString(doc));
@@ -1749,12 +1704,17 @@ export async function makeSalesTemplateFile(
   });
 
   await rd('xl/_rels/workbook.xml.rels', (s) => {
-    s = s.replace(/<Relationship [^>]*calcChain[^>]*\/>/g, '');
+    s = s
+      .replace(/<Relationship [^>]*calcChain[^>]*\/>/g, '')
+      .replace(
+        'http://schemas.openxmlformats.org/office/2006/relationships/vbaProject',
+        'http://schemas.microsoft.com/office/2006/relationships/vbaProject'
+      );
     return /vbaProject/.test(s)
       ? s
       : s.replace(
           '</Relationships>',
-          '<Relationship Id="rIdVba" Type="http://schemas.openxmlformats.org/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>'
+          '<Relationship Id="rIdVba" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>'
         );
   });
 
@@ -1770,7 +1730,7 @@ export async function makeSalesTemplateFile(
   const rp = mp.replace('worksheets/', 'worksheets/_rels/') + '.rels';
   const rf = zip.file(rp);
   const rx = rf ? await rf.async('string') : '';
-  const dm = /Target="\.\.\/drawings\/([^"]+)"/.exec(rx);
+  const dm = /Target="(?:\.\.|\/xl)\/drawings\/([^"]+)"/.exec(rx);
 
   if (dm) {
     zf('xl/drawings/' + dm[1], DRAW_SALES);
@@ -1786,17 +1746,25 @@ export async function makeSalesTemplateFile(
         '<Relationship Id="rIdSalin" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawingSalin.xml"/></Relationships>'
       )
     );
-    await rd(mp, (s) =>
-      s.replace(
-        /<tableParts|<extLst|<\/worksheet>/,
+    await rd(mp, (s) => {
+      if (!/xmlns:r=/.test(s)) {
+        s = s.replace(
+          /<worksheet\b/,
+          '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        );
+      }
+      return s.replace(
+        /<legacyDrawing|<picture|<oleObjects|<controls|<tableParts|<extLst|<\/worksheet>/,
         (m) => '<drawing r:id="rIdSalin"/>' + m
-      )
-    );
+      );
+    });
     await rd('[Content_Types].xml', (s) =>
-      s.replace(
-        '</Types>',
-        '<Override PartName="/xl/drawings/drawingSalin.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>'
-      )
+      /drawingSalin\.xml/.test(s)
+        ? s
+        : s.replace(
+            '</Types>',
+            '<Override PartName="/xl/drawings/drawingSalin.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>'
+          )
     );
   }
 
