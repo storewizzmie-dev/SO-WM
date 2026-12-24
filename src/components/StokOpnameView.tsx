@@ -1,12 +1,10 @@
 import React, { memo, useMemo, useRef, useState } from 'react';
 import {
-  Calendar,
   ChevronDown,
   ChevronRight,
   ClipboardPaste,
   FileSpreadsheet,
   LayoutGrid,
-  Link2,
   Search,
   Table2,
   Trash2,
@@ -27,14 +25,9 @@ import {
 } from '../lib/soEngine';
 import { FileDropCard } from './FileDropCard';
 
-type FilterMode = 'all' | 'filled' | 'variance';
 type DesktopViewMode = 'table' | 'cards';
 
 interface StokOpnameViewProps {
-  soDate: string;
-  onDateChange: (val: string) => void;
-  statusUrl: string;
-  onStatusUrlChange: (val: string) => void;
   template: SOTemplate | null;
   templateStatus: string;
   templateError: boolean;
@@ -110,15 +103,6 @@ const SOTableRow = memo<ItemRowProps>(
               sisa kemarin {c.j.src}
             </div>
           )}
-        </td>
-        <td className="py-2.5 px-2.5 align-middle font-mono text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
-          {it.code || '–'}
-        </td>
-        <td className="py-2.5 px-2.5 align-middle text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
-          {it.category || '–'}
-        </td>
-        <td className="py-2.5 px-2.5 align-middle text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
-          {it.subCategory || '–'}
         </td>
         <td className="py-2.5 px-2.5 align-middle text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
           {it.unit || '–'}
@@ -256,30 +240,14 @@ const SOCard = memo<ItemRowProps>(
               {it.name}
             </h3>
             <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {it.code && <span className="font-mono">{it.code}</span>}
-              {it.category && (
-                <>
-                  {it.code && <span aria-hidden="true">·</span>}
-                  <span>{it.category}</span>
-                </>
-              )}
-              {it.subCategory && it.subCategory !== it.category && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>{it.subCategory}</span>
-                </>
-              )}
               {it.unit && (
-                <>
-                  {(it.code || it.category) && <span aria-hidden="true">·</span>}
-                  <span className="font-medium text-slate-700 dark:text-slate-300">
-                    {it.unit}
-                  </span>
-                </>
+                <span className="font-medium text-slate-700 dark:text-slate-300">
+                  {it.unit}
+                </span>
               )}
               {c.j.src && (
                 <>
-                  <span aria-hidden="true">·</span>
+                  {it.unit && <span aria-hidden="true">·</span>}
                   <span className="text-amber-700 dark:text-amber-400">
                     sisa kemarin {c.j.src}
                   </span>
@@ -367,10 +335,6 @@ const SOCard = memo<ItemRowProps>(
 );
 
 export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
-  soDate,
-  onDateChange,
-  statusUrl,
-  onStatusUrlChange,
   template,
   templateStatus,
   templateError,
@@ -395,7 +359,6 @@ export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
   onClearAll,
 }) => {
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<FilterMode>('all');
   const [desktopView, setDesktopView] = useState<DesktopViewMode>('table');
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
@@ -419,84 +382,26 @@ export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
     onClearAll();
   };
 
-  const summary = useMemo(() => {
-    if (!template) {
-      return { total: 0, filled: 0, plus: 0, minus: 0 };
-    }
-    let filled = 0;
-    let plus = 0;
-    let minus = 0;
-    for (const it of template.items) {
-      const c = calcItem(it, soState, esbMatch.K);
-      if (c.has) filled++;
-      if (c.n >= 0.005) plus++;
-      else if (c.n <= -0.005) minus++;
-    }
-    return { total: template.items.length, filled, plus, minus };
-  }, [template, soState, esbMatch.K]);
-
   const filteredItems = useMemo(() => {
     if (!template) return [];
     const q = norm(search);
     return template.items.filter((it) => {
-      if (
-        q &&
-        !norm(
-          `${it.no} ${it.name} ${it.code} ${it.category} ${it.subCategory} ${it.unit}`
-        ).includes(q)
-      )
-        return false;
-      if (filter === 'all') return true;
-      const c = calcItem(it, soState, esbMatch.K);
-      if (filter === 'filled') return c.has;
-      if (filter === 'variance') return Math.abs(c.n) >= 0.005;
+      if (q && !norm(`${it.no} ${it.name} ${it.unit}`).includes(q)) return false;
       return true;
     });
-  }, [template, search, filter, soState, esbMatch.K]);
+  }, [template, search]);
 
   return (
     <div className="space-y-6">
-      {/* Page Title, Date Selector & status.txt URL */}
-      <section className="space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-          <div className="space-y-1 max-w-2xl">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50 text-balance">
-              Stok Opname Harian
-            </h1>
-            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              Unggah template, isi Gudang dan Station, tarik penjualan ESB, lalu
-              unduh Excel dengan rumus yang sama.
-            </p>
-          </div>
-          <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 sm:w-52 shrink-0">
-            <span>Tanggal (untuk nama file)</span>
-            <div className="relative">
-              <Calendar className="w-4 h-4 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="date"
-                value={soDate}
-                onChange={(e) => {
-                  if (e.target.value) onDateChange(e.target.value);
-                }}
-                className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-sm focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/15 dark:focus:ring-teal-400/20"
-              />
-            </div>
-          </label>
-        </div>
-
-        <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400">
-          <span>Alamat status.txt (cek masa berlaku tombol SALIN)</span>
-          <div className="relative">
-            <Link2 className="w-4 h-4 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={statusUrl}
-              onChange={(e) => onStatusUrlChange(e.target.value)}
-              placeholder="https://akun.github.io/repo/status.txt"
-              className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono text-xs sm:text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/15 dark:focus:ring-teal-400/20"
-            />
-          </div>
-        </label>
+      {/* Page Title */}
+      <section className="space-y-1 max-w-2xl">
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50 text-balance">
+          Stok Opname Harian
+        </h1>
+        <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+          Unggah template, isi Gudang dan Station, tarik penjualan ESB, lalu
+          unduh Excel dengan rumus yang sama.
+        </p>
       </section>
 
       {/* 3-Step Upload Row */}
@@ -705,45 +610,6 @@ export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
         </section>
       ) : (
         <>
-          {/* Summary Metric Strip (Single-Elevation Hairline Grid) */}
-          <section
-            aria-label="Ringkasan opname"
-            className="grid grid-cols-2 lg:grid-cols-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y lg:divide-y-0 lg:divide-x divide-slate-100 dark:divide-slate-800"
-          >
-            <div className="p-4">
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                Total Barang
-              </div>
-              <div className="font-mono tabular-nums text-2xl font-bold text-slate-900 dark:text-slate-50 mt-1">
-                {summary.total}
-              </div>
-            </div>
-            <div className="p-4 border-l lg:border-l-0 border-slate-100 dark:border-slate-800">
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                Sudah Diisi
-              </div>
-              <div className="font-mono tabular-nums text-2xl font-bold text-teal-700 dark:text-teal-400 mt-1">
-                {summary.filled}
-              </div>
-            </div>
-            <div className="p-4">
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                Selisih Plus
-              </div>
-              <div className="font-mono tabular-nums text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1">
-                {summary.plus}
-              </div>
-            </div>
-            <div className="p-4 border-l lg:border-l-0 border-slate-100 dark:border-slate-800">
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                Selisih Minus
-              </div>
-              <div className="font-mono tabular-nums text-2xl font-bold text-red-600 dark:text-red-400 mt-1">
-                {summary.minus}
-              </div>
-            </div>
-          </section>
-
           {/* Collapsible Paste Text to Station Tool */}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
             <button
@@ -835,8 +701,8 @@ export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
             )}
           </section>
 
-          {/* Search, Filter Tabs, Layout Switcher & Clear Action */}
-          <section className="flex flex-col md:flex-row md:items-center gap-3">
+          {/* Search, Layout Switcher & Clear Action */}
+          <section className="flex flex-col sm:flex-row sm:items-center gap-3">
             <div className="relative flex-1">
               <Search className="w-4 h-4 text-slate-400 pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
@@ -858,36 +724,7 @@ export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div
-                role="tablist"
-                aria-label="Filter barang"
-                className="inline-flex items-center p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80"
-              >
-                {(
-                  [
-                    ['all', 'Semua'],
-                    ['filled', 'Diisi'],
-                    ['variance', 'Ada Selisih'],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    aria-selected={filter === id}
-                    onClick={() => setFilter(id)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                      filter === id
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-
+            <div className="flex items-center justify-between sm:justify-end gap-2">
               <div className="inline-flex items-center p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80">
                 <button
                   type="button"
@@ -954,18 +791,15 @@ export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
             </span>
           </div>
 
-          {/* Empty Filter Match */}
+          {/* Empty Search Match */}
           {filteredItems.length === 0 ? (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center">
               <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                Tidak ada barang yang cocok dengan pencarian atau filter ini.
+                Tidak ada barang yang cocok dengan pencarian ini.
               </p>
               <button
                 type="button"
-                onClick={() => {
-                  setSearch('');
-                  setFilter('all');
-                }}
+                onClick={() => setSearch('')}
                 className="mt-3 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline"
               >
                 Tampilkan semua barang
@@ -973,7 +807,7 @@ export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
             </div>
           ) : (
             <>
-              {/* Full 14-Column Spreadsheet Table */}
+              {/* 11-Column Spreadsheet Table */}
               {desktopView === 'table' && (
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
                   <table className="w-full border-collapse text-left">
@@ -984,15 +818,6 @@ export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
                         </th>
                         <th className="sticky left-11 z-20 bg-slate-50 dark:bg-slate-900 py-3 pl-2 pr-3 min-w-[200px] border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
                           Product Name
-                        </th>
-                        <th className="py-3 px-2.5 whitespace-nowrap">
-                          Product Code
-                        </th>
-                        <th className="py-3 px-2.5 whitespace-nowrap">
-                          Category
-                        </th>
-                        <th className="py-3 px-2.5 whitespace-nowrap">
-                          Sub Category
                         </th>
                         <th className="py-3 px-2.5 whitespace-nowrap">Unit</th>
                         <th className="py-3 px-2 text-right w-24 whitespace-nowrap">

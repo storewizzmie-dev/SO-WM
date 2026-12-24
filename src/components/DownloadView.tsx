@@ -1,10 +1,8 @@
 import React from 'react';
 import {
-  Calendar,
   CheckCircle2,
   Download,
   FileSpreadsheet,
-  Link2,
   Loader2,
   Lock,
   ReceiptText,
@@ -16,10 +14,6 @@ export type DownloadTemplateChoice = 'so_daily' | 'sales';
 interface DownloadViewProps {
   selectedChoice: DownloadTemplateChoice;
   onSelectChoice: (choice: DownloadTemplateChoice) => void;
-  soDate: string;
-  onDateChange: (val: string) => void;
-  statusUrl: string;
-  onStatusUrlChange: (val: string) => void;
   embeddedSoTemplate: SOTemplate | null;
   soTemplateLoading: boolean;
   soTemplateError: string | null;
@@ -34,10 +28,6 @@ interface DownloadViewProps {
 export const DownloadView: React.FC<DownloadViewProps> = ({
   selectedChoice,
   onSelectChoice,
-  soDate,
-  onDateChange,
-  statusUrl,
-  onStatusUrlChange,
   embeddedSoTemplate,
   soTemplateLoading,
   soTemplateError,
@@ -48,9 +38,8 @@ export const DownloadView: React.FC<DownloadViewProps> = ({
   message,
   onDownloadSelected,
 }) => {
-  const dateSuffix = soDate.split('-').reverse().join('-');
-  const soFilename = `Template SO DAILY_${dateSuffix}.xlsm`;
-  const salesFilename = `TEMPLATE SO SALLES_${dateSuffix}.xlsm`;
+  const soFilename = 'Template SO DAILY.xlsm';
+  const salesFilename = 'TEMPLATE SO SALLES.xlsm';
 
   const activeFilename =
     selectedChoice === 'so_daily' ? soFilename : salesFilename;
@@ -62,48 +51,16 @@ export const DownloadView: React.FC<DownloadViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Page Title, Date Selector & status.txt URL */}
-      <section className="space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-          <div className="space-y-1 max-w-2xl">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50 text-balance">
-              Download Template
-            </h1>
-            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              Pilih template yang ingin diunduh. Kedua template langsung
-              tersedia tanpa perlu unggah file, lengkap dengan rumus utuh,
-              tombol SALIN, VBA 3 pintu, cek masa berlaku, dan kunci password VBA.
-            </p>
-          </div>
-          <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 sm:w-52 shrink-0">
-            <span>Tanggal (untuk nama file)</span>
-            <div className="relative">
-              <Calendar className="w-4 h-4 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="date"
-                value={soDate}
-                onChange={(e) => {
-                  if (e.target.value) onDateChange(e.target.value);
-                }}
-                className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-sm focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/15 dark:focus:ring-teal-400/20"
-              />
-            </div>
-          </label>
-        </div>
-
-        <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400">
-          <span>Alamat status.txt (cek masa berlaku tombol SALIN)</span>
-          <div className="relative">
-            <Link2 className="w-4 h-4 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={statusUrl}
-              onChange={(e) => onStatusUrlChange(e.target.value)}
-              placeholder="https://akun.github.io/repo/status.txt"
-              className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono text-xs sm:text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/15 dark:focus:ring-teal-400/20"
-            />
-          </div>
-        </label>
+      {/* Page Title */}
+      <section className="space-y-1 max-w-2xl">
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50 text-balance">
+          Download Template
+        </h1>
+        <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+          Pilih template yang ingin diunduh. Kedua template langsung tersedia
+          tanpa perlu unggah file, lengkap dengan rumus utuh, tombol SALIN, VBA
+          3 pintu, cek masa berlaku, dan kunci password VBA.
+        </p>
       </section>
 
       {/* Template Choice Cards */}
@@ -264,7 +221,7 @@ export const DownloadView: React.FC<DownloadViewProps> = ({
             </dt>
             <dd className="text-slate-900 dark:text-slate-100 text-right">
               {selectedChoice === 'so_daily'
-                ? `2 sheet (HITUNG-HITUNGAN DARI ESB & REPORT) · ${embeddedSoTemplate ? embeddedSoTemplate.items.length : 32} barang · Rumus utuh · Semua kolom isian kosong`
+                ? `2 sheet (HITUNG-HITUNGAN DARI ESB & REPORT) · 11 kolom · ${embeddedSoTemplate ? embeddedSoTemplate.items.length : 32} barang · Rumus utuh`
                 : `4 kolom (No, Product Name, Unit, Penjualan ESB) · ${embeddedSalesTemplate ? embeddedSalesTemplate.items.length : 32} barang · Siap salin dari ESB`}
             </dd>
           </div>
@@ -279,12 +236,31 @@ export const DownloadView: React.FC<DownloadViewProps> = ({
           </div>
         </dl>
 
-        <div className="space-y-3 pt-1">
+        <div className="space-y-3 pt-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          {message ? (
+            <div
+              className={`flex items-center gap-2 text-xs font-medium ${
+                message.isError
+                  ? 'text-red-600 dark:text-red-400'
+                  : 'text-emerald-700 dark:text-emerald-400'
+              }`}
+            >
+              {!message.isError && (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              )}
+              <span>{message.text}</span>
+            </div>
+          ) : (
+            <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400">
+              File akan langsung diunduh dalam format Excel Macro (.xlsm).
+            </span>
+          )}
+
           <button
             type="button"
             onClick={onDownloadSelected}
             disabled={!canDownloadCurrent}
-            className="w-full h-11 inline-flex items-center justify-center gap-2 px-5 text-sm font-semibold rounded-lg bg-teal-700 text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900"
+            className="w-full sm:w-auto sm:min-w-[240px] h-11 inline-flex items-center justify-center gap-2 px-5 text-sm font-semibold rounded-lg bg-teal-700 text-white hover:bg-teal-800 active:bg-teal-900 dark:bg-teal-600 dark:hover:bg-teal-500 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900"
           >
             {exporting ? (
               <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -299,21 +275,6 @@ export const DownloadView: React.FC<DownloadViewProps> = ({
                   : 'Download Template Salles'}
             </span>
           </button>
-
-          {message && (
-            <div
-              className={`flex items-center gap-2 text-xs font-medium ${
-                message.isError
-                  ? 'text-red-600 dark:text-red-400'
-                  : 'text-emerald-700 dark:text-emerald-400'
-              }`}
-            >
-              {!message.isError && (
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-              )}
-              <span>{message.text}</span>
-            </div>
-          )}
         </div>
       </section>
     </div>

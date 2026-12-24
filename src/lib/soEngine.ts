@@ -33,9 +33,6 @@ export interface SOItem {
   row: number;
   no: string;
   name: string;
-  code: string;
-  category: string;
-  subCategory: string;
   unit: string;
   tj: number | null;
   ti: number | null;
@@ -46,12 +43,26 @@ export interface SOItem {
   l: string;
 }
 
+export interface SOColumnMap {
+  unit: string;
+  g: string;
+  h: string;
+  i: string;
+  j: string;
+  k: string;
+  l: string;
+  m: string;
+  n: string;
+}
+
 export interface SOTemplate {
   buf: ArrayBuffer;
   main: string;
   sheets: SheetRef[];
   items: SOItem[];
   name: string;
+  hasLegacyCols: boolean;
+  cols: SOColumnMap;
 }
 
 export interface ESBData {
@@ -327,6 +338,32 @@ export async function parseSOTemplateBuffer(
     );
   }
 
+  const headerCells = cellMap(rows[h]);
+  const hasLegacyCols = norm(ct(headerCells.C, sst)) !== 'UNIT';
+  const cols: SOColumnMap = hasLegacyCols
+    ? {
+        unit: 'F',
+        g: 'G',
+        h: 'H',
+        i: 'I',
+        j: 'J',
+        k: 'K',
+        l: 'L',
+        m: 'M',
+        n: 'N',
+      }
+    : {
+        unit: 'C',
+        g: 'D',
+        h: 'E',
+        i: 'F',
+        j: 'G',
+        k: 'H',
+        l: 'I',
+        m: 'J',
+        n: 'K',
+      };
+
   const items: SOItem[] = [];
   for (let i = h + 1; i < rows.length; i++) {
     const m = cellMap(rows[i]);
@@ -351,20 +388,17 @@ export async function parseSOTemplateBuffer(
       return [v, fx];
     };
 
-    const [g, gf] = gv('G');
-    const [hVal, hf] = gv('H');
-    const [l] = gv('L');
+    const [g, gf] = gv(cols.g);
+    const [hVal, hf] = gv(cols.h);
+    const [l] = gv(cols.l);
 
     items.push({
       row: +(rows[i].getAttribute('r') || '0'),
       no: ct(m.A, sst).trim() || String(items.length + 1),
       name: nm.trim(),
-      code: ct(m.C, sst).trim(),
-      category: ct(m.D, sst).trim(),
-      subCategory: ct(m.E, sst).trim(),
-      unit: ct(m.F, sst).trim(),
-      tj: n('J'),
-      ti: n('I'),
+      unit: ct(m[cols.unit], sst).trim(),
+      tj: n(cols.j),
+      ti: n(cols.i),
       g,
       gf,
       h: hVal,
@@ -379,6 +413,8 @@ export async function parseSOTemplateBuffer(
     sheets: sh,
     items,
     name,
+    hasLegacyCols,
+    cols,
   };
 
   const initialState: SOStateMap = {};
@@ -409,25 +445,16 @@ export async function loadEmbeddedSOTemplate(): Promise<SOTemplate> {
 const EXTRA_SALES_ITEMS: Array<{
   no: number;
   name: string;
-  code: string;
-  category: string;
-  subCategory: string;
   unit: string;
 }> = [
   {
     no: 31,
     name: 'Bungkus Dimsum / Sushi',
-    code: '',
-    category: '',
-    subCategory: '',
     unit: 'Pcs',
   },
   {
     no: 32,
     name: 'Bungkus Mie / Rice Bowl',
-    code: 'WIP 002',
-    category: 'WIP',
-    subCategory: 'WIP',
     unit: 'Pcs',
   },
 ];
@@ -447,9 +474,6 @@ export async function loadEmbeddedSalesTemplate(): Promise<SOTemplate> {
       row: nextRow++,
       no: String(extra.no),
       name: extra.name,
-      code: extra.code,
-      category: extra.category,
-      subCategory: extra.subCategory,
       unit: extra.unit,
       tj: null,
       ti: 0,
@@ -1091,20 +1115,37 @@ export type VbaVariant = 'so_daily' | 'sales';
 function buildVbaSource(url: string, variant: VbaVariant): string {
   let src = SRC_TPL.replace('{{URL}}', url.replace(/"/g, ''));
   if (variant === 'sales') {
+    // 4-column layout: A=No, B=Product Name, C=Unit, D=Penjualan ESB
     src = src
-      .replace(
+      .replaceAll(
         'wsTujuan.Range("K" & barisAwal & ":K" & lastRowT)',
         'wsTujuan.Range("D" & barisAwal & ":D" & lastRowT)'
       )
-      .replace(
+      .replaceAll(
         'NormalisasiUnit(wsTujuan.Cells(i, "F").Value)',
         'NormalisasiUnit(wsTujuan.Cells(i, "C").Value)'
       )
-      .replace(
+      .replaceAll(
         'NormalisasiUnit(wsTujuan.Cells(j, "F").Value)',
         'NormalisasiUnit(wsTujuan.Cells(j, "C").Value)'
       )
-      .replace('With ws.Cells(baris, "K")', 'With ws.Cells(baris, "D")');
+      .replaceAll('With ws.Cells(baris, "K")', 'With ws.Cells(baris, "D")');
+  } else {
+    // 11-column SO Daily layout (C/D/E removed): A=No, B=Product Name, C=Unit, ..., H=Penjualan ESB
+    src = src
+      .replaceAll(
+        'wsTujuan.Range("K" & barisAwal & ":K" & lastRowT)',
+        'wsTujuan.Range("H" & barisAwal & ":H" & lastRowT)'
+      )
+      .replaceAll(
+        'NormalisasiUnit(wsTujuan.Cells(i, "F").Value)',
+        'NormalisasiUnit(wsTujuan.Cells(i, "C").Value)'
+      )
+      .replaceAll(
+        'NormalisasiUnit(wsTujuan.Cells(j, "F").Value)',
+        'NormalisasiUnit(wsTujuan.Cells(j, "C").Value)'
+      )
+      .replaceAll('With ws.Cells(baris, "K")', 'With ws.Cells(baris, "H")');
   }
   return src;
 }
@@ -1192,6 +1233,175 @@ export function buildVba(
   }
 }
 
+function colToIdx(col: string): number {
+  let n = 0;
+  for (let i = 0; i < col.length; i++) {
+    n = n * 26 + (col.charCodeAt(i) - 64);
+  }
+  return n;
+}
+
+function idxToCol(idx: number): string {
+  let n = idx;
+  let out = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    out = String.fromCharCode(65 + rem) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
+}
+
+function shiftCellRefStr(ref: string): string {
+  return ref.replace(/(\$?)([A-Z]+)(\$?\d+)/g, (_m, d1: string, col: string, row: string) => {
+    const idx = colToIdx(col);
+    if (idx >= 6) return `${d1}${idxToCol(idx - 3)}${row}`;
+    if (idx >= 3) return `${d1}C${row}`;
+    return `${d1}${col}${row}`;
+  });
+}
+
+function shiftFormulaCols(formula: string): string {
+  // Shift cell column references >= F left by 3 while preserving quoted string literals
+  let out = '';
+  let inQuote = false;
+  let buf = '';
+  const flush = () => {
+    if (!buf) return;
+    out += buf.replace(
+      /(^|[^A-Za-z0-9_])(\$?)([A-Z]+)(\$?\d+)(?![A-Za-z0-9_(])/g,
+      (_m, pre: string, d1: string, col: string, row: string) => {
+        const idx = colToIdx(col);
+        if (idx >= 6) return `${pre}${d1}${idxToCol(idx - 3)}${row}`;
+        return `${pre}${d1}${col}${row}`;
+      }
+    );
+    buf = '';
+  };
+  for (let i = 0; i < formula.length; i++) {
+    const ch = formula[i];
+    if (ch === '"') {
+      if (inQuote) {
+        out += ch;
+        if (formula[i + 1] === '"') {
+          out += formula[++i];
+        } else {
+          inQuote = false;
+        }
+      } else {
+        flush();
+        inQuote = true;
+        out += ch;
+      }
+    } else if (inQuote) {
+      out += ch;
+    } else {
+      buf += ch;
+    }
+  }
+  flush();
+  return out;
+}
+
+function stripLegacyColumnsFromSheet(doc: Document): void {
+  // Remove columns C (Product Code), D (Category), E (Sub Category) completely and shift F.. onward left by 3
+  const allRows = Array.from(doc.getElementsByTagNameNS(NS, 'row'));
+  for (const row of allRows) {
+    const spans = row.getAttribute('spans');
+    if (spans) {
+      row.setAttribute(
+        'spans',
+        spans.replace(/(\d+):(\d+)/g, (_m, a: string, b: string) => {
+          const na = +a;
+          const nb = +b;
+          const sa = na >= 6 ? na - 3 : na >= 3 ? 3 : na;
+          const sb = nb >= 6 ? nb - 3 : nb >= 3 ? 2 : nb;
+          return `${Math.max(1, sa)}:${Math.max(Math.max(1, sa), sb)}`;
+        })
+      );
+    }
+
+    const rowNum = row.getAttribute('r') || '';
+    const cells = Array.from(row.children);
+    for (const c of cells) {
+      const ref = c.getAttribute('r') || '';
+      const col = colOf(ref);
+      const idx = colToIdx(col);
+      if (idx >= 3 && idx <= 5) {
+        row.removeChild(c);
+        continue;
+      }
+      if (idx >= 6) {
+        c.setAttribute('r', idxToCol(idx - 3) + rowNum);
+      }
+      const f = c.getElementsByTagNameNS(NS, 'f')[0];
+      if (f) {
+        const fRef = f.getAttribute('ref');
+        if (fRef) f.setAttribute('ref', shiftCellRefStr(fRef));
+        if (f.textContent) f.textContent = shiftFormulaCols(f.textContent);
+      }
+    }
+  }
+
+  // Rebuild <cols>: remove 3..5 (Product Code, Category, Sub Category), shift >=6 left by 3
+  const colsEl = doc.getElementsByTagNameNS(NS, 'cols')[0];
+  if (colsEl) {
+    const origCols = Array.from(colsEl.children);
+    const nextCols: Element[] = [];
+    for (const colEl of origCols) {
+      const min = parseInt(colEl.getAttribute('min') || '0', 10);
+      const max = parseInt(colEl.getAttribute('max') || '0', 10);
+      if (!min || !max) continue;
+
+      // Portion before column 3 (A, B)
+      if (min <= 2) {
+        const c = colEl.cloneNode(true) as Element;
+        c.setAttribute('min', String(min));
+        c.setAttribute('max', String(Math.min(max, 2)));
+        nextCols.push(c);
+      }
+      // Portion from column 6 onward -> shift left by 3
+      if (max >= 6) {
+        const c = colEl.cloneNode(true) as Element;
+        c.setAttribute('min', String(Math.max(min, 6) - 3));
+        c.setAttribute('max', String(max >= 16384 ? 16384 : max - 3));
+        c.removeAttribute('hidden');
+        nextCols.push(c);
+      }
+    }
+    while (colsEl.firstChild) colsEl.removeChild(colsEl.firstChild);
+    for (const c of nextCols) colsEl.appendChild(c);
+  }
+
+  const dim = doc.getElementsByTagNameNS(NS, 'dimension')[0];
+  if (dim) {
+    const ref = dim.getAttribute('ref');
+    if (ref) dim.setAttribute('ref', shiftCellRefStr(ref));
+  }
+
+  for (const sel of Array.from(doc.getElementsByTagNameNS(NS, 'selection'))) {
+    const ac = sel.getAttribute('activeCell');
+    if (ac) sel.setAttribute('activeCell', shiftCellRefStr(ac));
+    const sq = sel.getAttribute('sqref');
+    if (sq) sel.setAttribute('sqref', shiftCellRefStr(sq));
+  }
+
+  for (const mc of Array.from(doc.getElementsByTagNameNS(NS, 'mergeCell'))) {
+    const ref = mc.getAttribute('ref');
+    if (ref) mc.setAttribute('ref', shiftCellRefStr(ref));
+  }
+}
+
+const DRAW_SO = DRAW.replace(
+  '<xdr:from><xdr:col>15</xdr:col><xdr:colOff>49496</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>314968</xdr:rowOff></xdr:from>',
+  '<xdr:from><xdr:col>12</xdr:col><xdr:colOff>49496</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>314968</xdr:rowOff></xdr:from>'
+)
+  .replace(
+    '<xdr:to><xdr:col>16</xdr:col><xdr:colOff>174512</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>117821</xdr:rowOff></xdr:to>',
+    '<xdr:to><xdr:col>13</xdr:col><xdr:colOff>174512</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>117821</xdr:rowOff></xdr:to>'
+  )
+  .replace('<a:off x="13937320" y="314968"/>', '<a:off x="11200000" y="314968"/>');
+
 export async function makeSOFile(
   template: SOTemplate,
   state: SOStateMap,
@@ -1224,22 +1434,23 @@ export async function makeSOFile(
     }
   }
 
+  const colMap = template.cols;
   const Iv: Record<number, number> = {};
   for (const it of template.items) {
     const row = rows[String(it.row)];
     if (!row) continue;
 
     if (isBlank) {
-      putCell(doc, row, 'G', null, null, sty.G);
-      putCell(doc, row, 'H', null, null, sty.H);
-      putCell(doc, row, 'J', null, null, sty.J);
-      putCell(doc, row, 'K', null, null, sty.K);
-      putCell(doc, row, 'L', null, null, sty.L);
+      putCell(doc, row, colMap.g, null, null, sty[colMap.g]);
+      putCell(doc, row, colMap.h, null, null, sty[colMap.h]);
+      putCell(doc, row, colMap.j, null, null, sty[colMap.j]);
+      putCell(doc, row, colMap.k, null, null, sty[colMap.k]);
+      putCell(doc, row, colMap.l, null, null, sty[colMap.l]);
 
       const m = cellMap(row);
-      setV(doc, m.I, 0);
-      setV(doc, m.M, 0);
-      setV(doc, m.N, 0);
+      setV(doc, m[colMap.i], 0);
+      setV(doc, m[colMap.m], 0);
+      setV(doc, m[colMap.n], 0);
       Iv[it.row] = 0;
       continue;
     }
@@ -1248,8 +1459,8 @@ export async function makeSOFile(
     const s = c.s;
 
     for (const [fKey, col] of [
-      ['g', 'G'],
-      ['h', 'H'],
+      ['g', colMap.g],
+      ['h', colMap.h],
     ] as const) {
       const raw = (s[fKey] || '').trim();
       const v = ev(raw);
@@ -1278,42 +1489,61 @@ export async function makeSOFile(
     putCell(
       doc,
       row,
-      'J',
+      colMap.j,
       c.j.v == null || Number.isNaN(c.j.v) ? null : c.j.v,
       null,
-      sty.J
+      sty[colMap.j]
     );
-    putCell(doc, row, 'K', c.k == null ? null : c.k, null, sty.K);
+    putCell(doc, row, colMap.k, c.k == null ? null : c.k, null, sty[colMap.k]);
     putCell(
       doc,
       row,
-      'L',
+      colMap.l,
       (s.l || '').trim() === '' || c.l == null || Number.isNaN(c.l) ? null : c.l,
       null,
-      sty.L
+      sty[colMap.l]
     );
 
     const m = cellMap(row);
-    setV(doc, m.I, c.q);
-    setV(doc, m.M, c.m);
-    setV(doc, m.N, c.n);
+    setV(doc, m[colMap.i], c.q);
+    setV(doc, m[colMap.m], c.m);
+    setV(doc, m[colMap.n], c.n);
     Iv[it.row] = c.q;
+  }
+
+  // Thoroughly remove Product Code (C), Category (D), Sub Category (E) from Excel output
+  if (template.hasLegacyCols) {
+    stripLegacyColumnsFromSheet(doc);
+  }
+
+  // Never auto-protect sheets in downloaded files
+  for (const sp of Array.from(doc.getElementsByTagNameNS(NS, 'sheetProtection'))) {
+    sp.parentNode?.removeChild(sp);
   }
 
   zf(template.main, new XMLSerializer().serializeToString(doc));
 
-  const re = /^'HITUNG-HITUNGAN DARI ESB'!I(\d+)(?:([*/])(\d+))?$/;
+  const re = /^'HITUNG-HITUNGAN DARI ESB'![IF](\d+)(?:([*/])(\d+))?$/;
   for (const sh of template.sheets) {
     if (sh.path === template.main) continue;
     const shFile = zip.file(sh.path);
     if (!shFile) continue;
     const d = pd(await shFile.async('string'));
     let changed = false;
+    for (const sp of Array.from(d.getElementsByTagNameNS(NS, 'sheetProtection'))) {
+      sp.parentNode?.removeChild(sp);
+      changed = true;
+    }
     for (const c of Array.from(d.getElementsByTagNameNS(NS, 'c'))) {
       const f = c.getElementsByTagNameNS(NS, 'f')[0];
       if (!f) continue;
       const m = re.exec((f.textContent || '').trim());
       if (!m) continue;
+      // Opname Qty is now always column F after removing C, D, E
+      const updatedFormula = `'HITUNG-HITUNGAN DARI ESB'!F${m[1]}${m[2] ? m[2] + m[3] : ''}`;
+      if (f.textContent !== updatedFormula) {
+        f.textContent = updatedFormula;
+      }
       let v = Iv[+m[1]];
       if (v == null) v = 0;
       if (m[2] === '/') v /= +m[3];
@@ -1324,13 +1554,14 @@ export async function makeSOFile(
     if (changed) zf(sh.path, new XMLSerializer().serializeToString(d));
   }
 
-  // Export as .xlsm with VBA project & SALIN drawing button in P1
+  // Export as .xlsm with VBA project & SALIN drawing button in M1
   const rd = async (p: string, fn: (s: string) => string) => {
     const f = zip.file(p);
     if (f) zf(p, fn(await f.async('string')));
   };
 
   await rd('xl/workbook.xml', (s) => {
+    s = s.replace(/<workbookProtection[^>]*\/>/g, '');
     s = s.replace(
       /<calcPr([^>]*?)\s*\/>/,
       (_a, b: string) =>
@@ -1401,9 +1632,9 @@ export async function makeSOFile(
   const dm = /Target="(?:\.\.|\/xl)\/drawings\/([^"]+)"/.exec(rx);
 
   if (dm) {
-    zf('xl/drawings/' + dm[1], DRAW);
+    zf('xl/drawings/' + dm[1], DRAW_SO);
   } else {
-    zf('xl/drawings/drawingSalin.xml', DRAW);
+    zf('xl/drawings/drawingSalin.xml', DRAW_SO);
     zf(
       rp,
       (
@@ -1456,7 +1687,7 @@ const DRAW_SALES = DRAW.replace(
 )
   .replace(
     '<xdr:to><xdr:col>16</xdr:col><xdr:colOff>174512</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>117821</xdr:rowOff></xdr:to>',
-    '<xdr:to><xdr:col>5</xdr:col><xdr:colOff>114300</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>410677</xdr:rowOff></xdr:to>'
+    '<xdr:to><xdr:col>5</xdr:col><xdr:colOff>114300</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>117821</xdr:rowOff></xdr:to>'
   )
   .replace('<a:off x="13937320" y="314968"/>', '<a:off x="4800000" y="55000"/>');
 
@@ -1567,6 +1798,7 @@ export async function makeSalesTemplateFile(
       if (clearValue) {
         while (cell.firstChild) cell.removeChild(cell.firstChild);
         cell.removeAttribute('t');
+        cell.setAttribute('s', styD);
       }
       newRow.appendChild(cell);
     }
@@ -1575,7 +1807,6 @@ export async function makeSalesTemplateFile(
     styA = m.A?.getAttribute('s') || styA;
     styB = m.B?.getAttribute('s') || styB;
     styC = m.F?.getAttribute('s') || styC;
-    styD = m.K?.getAttribute('s') || styD;
     rebuiltRows.push(newRow);
   }
 
@@ -1696,6 +1927,11 @@ export async function makeSalesTemplateFile(
     mergeCells.parentNode.removeChild(mergeCells);
   }
 
+  // Never auto-protect sheet in downloaded Template Salles (prevents Error 1004 / Debug on SALIN)
+  for (const sp of Array.from(doc.getElementsByTagNameNS(NS, 'sheetProtection'))) {
+    sp.parentNode?.removeChild(sp);
+  }
+
   zf(template.main, new XMLSerializer().serializeToString(doc));
 
   const rd = async (p: string, fn: (s: string) => string) => {
@@ -1704,6 +1940,9 @@ export async function makeSalesTemplateFile(
   };
 
   await rd('xl/workbook.xml', (s) => {
+    s = s
+      .replace(/<workbookProtection[^>]*\/>/g, '')
+      .replace(/<ext uri="GoogleSheetsCustomDataVersion2">[\s\S]*?<\/ext>/g, '');
     s = s.replace(
       /<calcPr([^>]*?)\s*\/>/,
       (_a, b: string) =>
@@ -1720,10 +1959,13 @@ export async function makeSalesTemplateFile(
   });
 
   zip.remove('xl/calcChain.xml');
+  zip.remove('xl/metadata');
   zf('xl/vbaProject.bin', buildVba(statusUrl, 'sales'));
 
   await rd('[Content_Types].xml', (s) => {
-    s = s.replace(/<Override[^>]*calcChain[^>]*\/>/g, '');
+    s = s
+      .replace(/<Override[^>]*calcChain[^>]*\/>/g, '')
+      .replace(/<Override[^>]*PartName="\/xl\/metadata"[^>]*\/>/g, '');
     if (!/Extension="bin"/.test(s)) {
       s = s.replace(
         '<Default ',
@@ -1739,6 +1981,7 @@ export async function makeSalesTemplateFile(
   await rd('xl/_rels/workbook.xml.rels', (s) => {
     s = s
       .replace(/<Relationship [^>]*calcChain[^>]*\/>/g, '')
+      .replace(/<Relationship [^>]*Target="metadata"[^>]*\/>/g, '')
       .replace(
         'http://schemas.openxmlformats.org/office/2006/relationships/vbaProject',
         'http://schemas.microsoft.com/office/2006/relationships/vbaProject'
