@@ -1063,6 +1063,26 @@ function balanceCfbDirectory(cfb: CFBContainerLike): void {
   }
 }
 
+// Standard MS-OVBA 2.3.1.15-17 & 2.4.4.1 SHA-1 VBA project password protection ("Open123")
+// Matches Excel / EPPlus ExcelVbaProtection.SetPassword format:
+//   ID  = "{00000000-0000-0000-0000-000000000000}" (projKey = 0xAC)
+//   CMG = VbeProtected (0x04, 0x00, 0x00, 0x00)
+//   DPB = 29-byte PasswordHashData (0xFF + nullBits + 4-byte Key + 20-byte SHA-1(Password||Key) + 0x00)
+//   GC  = VisibilityState false (0x00)
+const VBA_LOCK_ID = '{00000000-0000-0000-0000-000000000000}';
+const VBA_LOCK_CMG = '4C4EE0B6600664066402680268';
+const VBA_LOCK_DPB =
+  '989A345B515B51A4AF5C510CE56B21492F2AC6685A120E96D3F2B38882D38DBE72DBD119';
+const VBA_LOCK_GC = 'E4E64876C85BC95BC95B';
+
+function protectProjectWithStandardPassword(projText: string): string {
+  return projText
+    .replace(/^ID="[^"]*"/m, `ID="${VBA_LOCK_ID}"`)
+    .replace(/^CMG="[^"]*"/m, `CMG="${VBA_LOCK_CMG}"`)
+    .replace(/^DPB="[^"]*"/m, `DPB="${VBA_LOCK_DPB}"`)
+    .replace(/^GC="[^"]*"/m, `GC="${VBA_LOCK_GC}"`)
+    .replace(/^(Module1|Sheet2)=.*$/gm, '$1=0, 0, 0, 0, C');
+}
 
 const vbaCache: Record<string, Uint8Array> = {};
 
@@ -1140,7 +1160,20 @@ export function buildVba(
     dirE.content = dc;
     dirE.size = dc.length;
 
-    // Keep original Excel /PROJECT header intact so Excel compiles Module1 reliably on open
+    // Apply standard Excel MS-OVBA SHA-1 password protection (Lock project for viewing)
+    const projE = fnd('/PROJECT');
+    const projBytes = new Uint8Array(projE.content!);
+    const projStr = Array.from(projBytes, (b) => String.fromCharCode(b)).join(
+      ''
+    );
+    const lockedProj = protectProjectWithStandardPassword(projStr);
+    const lockedBytes = Uint8Array.from(
+      lockedProj,
+      (ch) => ch.charCodeAt(0) & 255
+    );
+    projE.content = lockedBytes;
+    projE.size = lockedBytes.length;
+
     // Remove stale compiled p-code cache streams (__SRP_*) so Excel recompiles cleanly without VBE7 crashes
     const srpPaths = cfb.FullPaths.filter((p) => /\/VBA\/__SRP_\d+$/.test(p));
     for (const p of srpPaths) {
