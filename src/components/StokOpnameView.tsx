@@ -29,6 +29,7 @@ type DesktopViewMode = 'table' | 'cards';
 
 interface StokOpnameViewProps {
   template: SOTemplate | null;
+  templateLoaded: boolean;
   templateStatus: string;
   templateError: boolean;
   templateLoading: boolean;
@@ -336,6 +337,7 @@ const SOCard = memo<ItemRowProps>(
 
 export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
   template,
+  templateLoaded,
   templateStatus,
   templateError,
   templateLoading,
@@ -412,7 +414,7 @@ export const StokOpnameView: React.FC<StokOpnameViewProps> = ({
             title="Template (SO_DAILY)"
             accept=".xlsx,.xlsm"
             status={templateStatus}
-            isLoaded={!!template}
+            isLoaded={templateLoaded}
             isError={templateError}
             isLoading={templateLoading}
             onFileSelect={onUploadTemplate}

@@ -23,6 +23,7 @@ import {
   StationImportResult,
   calcItem,
   downloadBlob,
+  itemKey,
   loadEmbeddedSOTemplate,
   loadEmbeddedSalesTemplate,
   makeBlankTemplateFile,
@@ -49,6 +50,22 @@ type ActiveModule = 'so' | 'waste' | 'download';
 const STATUS_URL =
   'https://raw.githubusercontent.com/storewizzmie-dev/SO-WM/refs/heads/main/status.txt';
 
+const SO_STATE_STORAGE_KEY = 'so_opname_state_v1';
+const SO_ESB_K_STORAGE_KEY = 'so_opname_esb_k_v1';
+const SO_TJ_STORAGE_KEY = 'so_opname_tj_v1';
+
+function readLocalJson<T>(key: string, fallback: T): T {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export default function App() {
   const [activeModule, setActiveModule] = useState<ActiveModule>('so');
   const [dark, setDark] = useState<boolean>(() => {
@@ -67,6 +84,7 @@ export default function App() {
 
   // --- Stok Opname State ---
   const [template, setTemplate] = useState<SOTemplate | null>(null);
+  const [templateUploaded, setTemplateUploaded] = useState(false);
   const [templateStatus, setTemplateStatus] = useState('Belum ada file.');
   const [templateError, setTemplateError] = useState(false);
   const [templateLoading, setTemplateLoading] = useState(false);
@@ -87,7 +105,15 @@ export default function App() {
   );
   const [pasteError, setPasteError] = useState<string | null>(null);
 
-  const [soState, setSoState] = useState<SOStateMap>({});
+  const [soState, setSoState] = useState<SOStateMap>(() =>
+    readLocalJson<SOStateMap>(SO_STATE_STORAGE_KEY, {})
+  );
+  const [savedEsbK, setSavedEsbK] = useState<Record<string, number>>(() =>
+    readLocalJson<Record<string, number>>(SO_ESB_K_STORAGE_KEY, {})
+  );
+  const [savedTemplateTj, setSavedTemplateTj] = useState<
+    Record<string, number>
+  >(() => readLocalJson<Record<string, number>>(SO_TJ_STORAGE_KEY, {}));
   const [soExporting, setSoExporting] = useState(false);
   const [soMsg, setSoMsg] = useState<{ text: string; isError: boolean } | null>(
     null
@@ -97,6 +123,51 @@ export default function App() {
   const [soFileNameError, setSoFileNameError] = useState<string | null>(null);
   const soDownloadLockRef = useRef(false);
   const templateDownloadLockRef = useRef(false);
+
+  useEffect(() => {
+    try {
+      if (Object.keys(soState).length === 0) {
+        window.localStorage.removeItem(SO_STATE_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(
+          SO_STATE_STORAGE_KEY,
+          JSON.stringify(soState)
+        );
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [soState]);
+
+  useEffect(() => {
+    try {
+      if (Object.keys(savedEsbK).length === 0) {
+        window.localStorage.removeItem(SO_ESB_K_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(
+          SO_ESB_K_STORAGE_KEY,
+          JSON.stringify(savedEsbK)
+        );
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [savedEsbK]);
+
+  useEffect(() => {
+    try {
+      if (Object.keys(savedTemplateTj).length === 0) {
+        window.localStorage.removeItem(SO_TJ_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(
+          SO_TJ_STORAGE_KEY,
+          JSON.stringify(savedTemplateTj)
+        );
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [savedTemplateTj]);
 
   // --- Waste State ---
   const [wasteDate, setWasteDate] = useState<string>(() => ymd(new Date()));
@@ -152,11 +223,6 @@ export default function App() {
         setEmbeddedSoTemplate(tpl);
         setSoTplError(null);
         setTemplate((prev) => prev ?? tpl);
-        setTemplateStatus((prev) =>
-          prev === 'Belum ada file.'
-            ? `${tpl.name} — ${tpl.items.length} barang (bawaan)`
-            : prev
-        );
       })
       .catch((err) => {
         if (!active) return;
@@ -185,7 +251,37 @@ export default function App() {
     };
   }, []);
 
-  const esbMatch = useMemo(() => matchESB(template, esb), [template, esb]);
+  const activeTemplate = useMemo<SOTemplate | null>(() => {
+    if (!template) return null;
+    if (templateUploaded || Object.keys(savedTemplateTj).length === 0) {
+      return template;
+    }
+    return {
+      ...template,
+      items: template.items.map((it) => {
+        const k = itemKey(it);
+        return savedTemplateTj[k] != null
+          ? { ...it, tj: savedTemplateTj[k] }
+          : it;
+      }),
+    };
+  }, [template, templateUploaded, savedTemplateTj]);
+
+  const rawEsbMatch = useMemo(
+    () => matchESB(activeTemplate, esb),
+    [activeTemplate, esb]
+  );
+
+  useEffect(() => {
+    if (esb && activeTemplate) {
+      setSavedEsbK(rawEsbMatch.K);
+    }
+  }, [esb, activeTemplate, rawEsbMatch]);
+
+  const esbMatch = useMemo(() => {
+    if (esb) return rawEsbMatch;
+    return { ...rawEsbMatch, K: savedEsbK };
+  }, [esb, rawEsbMatch, savedEsbK]);
 
   // --- Stok Opname Handlers ---
   const handleUploadTemplate = useCallback(async (file: File) => {
@@ -194,15 +290,23 @@ export default function App() {
     setTemplateStatus('Membaca…');
     try {
       const { template: tpl, initialState } = await parseSOTemplate(file);
+      const tjMap: Record<string, number> = {};
+      for (const it of tpl.items) {
+        if (it.tj != null && !Number.isNaN(it.tj)) {
+          tjMap[itemKey(it)] = it.tj;
+        }
+      }
       setTemplate(tpl);
+      setTemplateUploaded(true);
       setSoState(initialState);
+      setSavedTemplateTj(tjMap);
       setTemplateStatus(`${file.name} — ${tpl.items.length} barang`);
       setTemplateError(false);
       setStationResult(null);
       setPasteResult(null);
       setSoMsg(null);
     } catch (e) {
-      setTemplate(null);
+      setTemplateUploaded(false);
       setTemplateError(true);
       setTemplateStatus(
         'Gagal: ' + (e instanceof Error ? e.message : String(e))
@@ -232,7 +336,7 @@ export default function App() {
 
   const handleUploadStation = useCallback(
     async (file: File) => {
-      if (!template) {
+      if (!activeTemplate) {
         setStationError(true);
         setStationStatus('Upload template dulu (langkah 1).');
         return;
@@ -241,7 +345,7 @@ export default function App() {
       setStationError(false);
       setStationStatus('Membaca…');
       try {
-        const res = await parseStationFile(file, template);
+        const res = await parseStationFile(file, activeTemplate);
         setStationResult(res);
         setStationStatus(`${file.name} — ${res.filled} barang disalin ke Station`);
         setStationError(false);
@@ -261,17 +365,17 @@ export default function App() {
         setStationLoading(false);
       }
     },
-    [template]
+    [activeTemplate]
   );
 
   const handlePasteStationText = useCallback(
     (text: string) => {
-      if (!template) {
+      if (!activeTemplate) {
         setPasteError('Upload template dulu (langkah 1).');
         return;
       }
       setPasteError(null);
-      const res = parseStationText(text, template);
+      const res = parseStationText(text, activeTemplate);
       setPasteResult(res);
       setSoState((prev) => {
         const next = { ...prev };
@@ -281,7 +385,7 @@ export default function App() {
         return next;
       });
     },
-    [template]
+    [activeTemplate]
   );
 
   const handleUpdateSOField = useCallback(
@@ -295,16 +399,47 @@ export default function App() {
   );
 
   const handleClearSO = useCallback(() => {
-    if (!template) return;
+    if (!activeTemplate) return;
     setSoState({});
+    setSavedEsbK({});
+    setSavedTemplateTj({});
+    setEsb(null);
+    setEsbStatus('Belum ada file.');
+    setEsbError(false);
+    setStationResult(null);
+    setStationStatus('Belum ada file.');
+    setStationError(false);
+    setPasteResult(null);
+    setPasteError(null);
+    setTemplate((prev) =>
+      prev
+        ? {
+            ...prev,
+            items: prev.items.map((it) => ({
+              ...it,
+              tj: null,
+              g: '',
+              h: '',
+              l: '',
+            })),
+          }
+        : prev
+    );
+    try {
+      window.localStorage.removeItem(SO_STATE_STORAGE_KEY);
+      window.localStorage.removeItem(SO_ESB_K_STORAGE_KEY);
+      window.localStorage.removeItem(SO_TJ_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
     setSoMsg({ text: 'Semua isian dihapus.', isError: false });
-  }, [template]);
+  }, [activeTemplate]);
 
   const handleOpenSODownloadDialog = useCallback(() => {
-    if (!template || soExporting || soDownloadLockRef.current) return;
+    if (!activeTemplate || soExporting || soDownloadLockRef.current) return;
     setSoFileNameError(null);
     setSoDialogOpen(true);
-  }, [template, soExporting]);
+  }, [activeTemplate, soExporting]);
 
   const handleCloseSODialog = useCallback(() => {
     if (soExporting) return;
@@ -326,7 +461,7 @@ export default function App() {
   const handleConfirmSODownload = useCallback(
     async (e?: React.FormEvent) => {
       if (e) e.preventDefault();
-      if (!template || soExporting || soDownloadLockRef.current) return;
+      if (!activeTemplate || soExporting || soDownloadLockRef.current) return;
 
       const cleaned = soFileNameInput
         .trim()
@@ -346,7 +481,7 @@ export default function App() {
       setSoMsg({ text: 'Menyiapkan file…', isError: false });
       try {
         const blob = await makeSOFile(
-          template,
+          activeTemplate,
           soState,
           esbMatch.K,
           STATUS_URL
@@ -364,7 +499,7 @@ export default function App() {
         soDownloadLockRef.current = false;
       }
     },
-    [template, soExporting, soFileNameInput, soState, esbMatch.K]
+    [activeTemplate, soExporting, soFileNameInput, soState, esbMatch.K]
   );
 
   // --- Waste Handlers ---
@@ -475,13 +610,13 @@ export default function App() {
 
   // --- Sidebar Live Counts ---
   const soFilledCount = useMemo(() => {
-    if (!template) return 0;
+    if (!activeTemplate) return 0;
     let count = 0;
-    for (const it of template.items) {
+    for (const it of activeTemplate.items) {
       if (calcItem(it, soState, esbMatch.K).has) count++;
     }
     return count;
-  }, [template, soState, esbMatch.K]);
+  }, [activeTemplate, soState, esbMatch.K]);
 
   const wasteFilledCount = useMemo(() => {
     if (!wasteTemplate) return 0;
@@ -496,7 +631,7 @@ export default function App() {
   const activeMsg = activeModule === 'so' ? soMsg : wasteMsg;
   const canDownload =
     activeModule === 'so'
-      ? !!template && !soExporting
+      ? !!activeTemplate && !soExporting
       : !!wasteTemplate && !wasteExporting;
   const isExporting = activeModule === 'so' ? soExporting : wasteExporting;
   const handlePrimaryDownload =
@@ -528,9 +663,9 @@ export default function App() {
               <ClipboardList className="w-4 h-4 shrink-0" />
               <span>Stok Opname</span>
             </span>
-            {template && (
+            {activeTemplate && (
               <span className="font-mono tabular-nums text-xs opacity-80">
-                {soFilledCount}/{template.items.length}
+                {soFilledCount}/{activeTemplate.items.length}
               </span>
             )}
           </button>
@@ -733,7 +868,8 @@ export default function App() {
         >
           {activeModule === 'so' ? (
             <StokOpnameView
-              template={template}
+              template={activeTemplate}
+              templateLoaded={templateUploaded}
               templateStatus={templateStatus}
               templateError={templateError}
               templateLoading={templateLoading}
@@ -791,7 +927,7 @@ export default function App() {
 
         {/* Mobile Compact Bottom Download Bar (hidden on Download module to prevent duplicate button) */}
         {activeModule !== 'download' &&
-          (activeModule === 'waste' ? !!wasteTemplate : !!template) && (
+          (activeModule === 'waste' ? !!wasteTemplate : !!activeTemplate) && (
             <div className="lg:hidden fixed bottom-0 inset-x-0 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs border-t border-slate-200 dark:border-slate-800 px-4 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
               <div className="flex items-center gap-3">
                 <button
